@@ -11,4 +11,6 @@ where
     fn invert_count(shape_type: ShapeType) -> Self;
     fn add(self, count: Self) -> Self;
     fn invert(self) -> Self;
+    /// Returns absolute subject and clip multiplicities for opt-in count-field certificates.
+    fn certificate_magnitudes(self) -> (u32, u32);
 }

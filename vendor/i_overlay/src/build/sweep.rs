@@ -27,8 +27,21 @@ pub(crate) trait FillHandler<C, I: IntNumber, D = ()> {
         fill: SegmentFill,
     ) -> ControlFlow<Self::Output>;
     fn finalize(self) -> Self::Output;
+    /// Exposes exact adjacent winding counts to opt-in handlers while preserving ordinary fills.
+    fn handle_counts(
+        &mut self,
+        index: usize,
+        segment: &Segment<C, I, D>,
+        fill: SegmentFill,
+        _bottom: C,
+        _top: C,
+    ) -> ControlFlow<Self::Output> {
+        self.handle(index, segment, fill)
+    }
 }
 
+/// Sweeps sorted split edges once, reporting existing fill flags and adjacent winding counts.
+/// The handler controls early termination; synchronous sweep allocation matches the ordinary API.
 #[inline]
 fn sweep_with_handler<I, C, D, F, S, H>(
     scan: &mut S,
@@ -67,14 +80,18 @@ where
             node.sort_by(|s0, s1| Triangle::clock_order(p, s1.point, s0.point));
         }
 
-        let mut sum_count = scan.first_less_or_equal_by(p.x, C::new(0, 0), |s| s.is_under_point_order(p));
+        let mut sum_count =
+            scan.first_less_or_equal_by(p.x, C::new(0, 0), |s| s.is_under_point_order(p));
 
         for se in node.iter() {
             let sid = unsafe { segments.get_unchecked(se.index) };
-            let (new_sum, fill) = F::add_and_fill(sid.count, sum_count);
+            let bottom = sum_count;
+            let (new_sum, fill) = F::add_and_fill(sid.count, bottom);
             sum_count = new_sum;
 
-            if let ControlFlow::Break(result) = handler.handle(se.index, sid, fill) {
+            if let ControlFlow::Break(result) =
+                handler.handle_counts(se.index, sid, fill, bottom, new_sum)
+            {
                 return result;
             }
 

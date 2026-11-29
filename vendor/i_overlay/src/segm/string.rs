@@ -12,6 +12,11 @@ pub(crate) const STRING_FORWARD_CLIP: u8 = 0b10;
 pub(crate) const STRING_BACK_CLIP: u8 = 0b1;
 
 impl WindingCount for ShapeCountString {
+    /// Supplies current merged edge multiplicities; ordinary Boolean certificates ignore these.
+    fn certificate_magnitudes(self) -> (u32, u32) {
+        (self.subj.unsigned_abs(), u32::from(self.clip))
+    }
+
     #[inline(always)]
     fn is_not_empty(&self) -> bool {
         self.subj != 0 || self.clip != 0

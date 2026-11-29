@@ -286,26 +286,42 @@ fn preview_target_rejects_invalid_or_unsafe_extents() {
 /// Panics if preview backing changes scene identity, transparent export, or direct output parity.
 #[test]
 fn preview_background_preserves_faint_blue_before_quantization() {
-    for (radius,blue) in [(0.012827,2_u8),(0.02459,6_u8)] {
-        let layer=RenderLayer::new(ChannelId(1),true,color(0.0,0.0,1.0,1.0),1.0,
-            GeometryOutput::CircularMarks(vec![mark(0.5,0.5,radius,SiteScope::Canvas)])).unwrap();
-        let scene=modeled_with_canvas(HalftoneChannelModel::Rgb,1.0,1.0,vec![layer]);
-        let identity=scene.identity().scene_fingerprint().to_owned();
-        let transparent=PreviewRasterTarget::new(1,1).unwrap();
-        let backed=transparent.with_background(RasterBackground::OpaqueBlack);
-        assert_ne!(transparent.raster_identity(),backed.raster_identity());
-        assert_eq!(transparent.background(),RasterBackground::Transparent);
-        let transparent_preview=rasterize_preview(&scene,transparent).unwrap();
-        let backed_preview=rasterize_preview(&scene,backed).unwrap();
-        assert_eq!(transparent_preview.pixels(),[0,0,255,0]);
-        assert_eq!(backed_preview.pixels(),[0,0,blue,255]);
-        let transparent_output=rasterize_output(&scene,RasterBackground::Transparent,
-            Some(OutputRasterTarget::new(1,1).unwrap()),RasterAntialiasing::On).unwrap();
-        let black_output=rasterize_output(&scene,RasterBackground::OpaqueBlack,
-            Some(OutputRasterTarget::new(1,1).unwrap()),RasterAntialiasing::On).unwrap();
-        assert_eq!(transparent_preview,transparent_output);
-        assert_eq!(backed_preview,black_output);
-        assert_eq!(scene.identity().scene_fingerprint(),identity);
+    for (radius, blue) in [(0.012827, 2_u8), (0.02459, 6_u8)] {
+        let layer = RenderLayer::new(
+            ChannelId(1),
+            true,
+            color(0.0, 0.0, 1.0, 1.0),
+            1.0,
+            GeometryOutput::CircularMarks(vec![mark(0.5, 0.5, radius, SiteScope::Canvas)]),
+        )
+        .unwrap();
+        let scene = modeled_with_canvas(HalftoneChannelModel::Rgb, 1.0, 1.0, vec![layer]);
+        let identity = scene.identity().scene_fingerprint().to_owned();
+        let transparent = PreviewRasterTarget::new(1, 1).unwrap();
+        let backed = transparent.with_background(RasterBackground::OpaqueBlack);
+        assert_ne!(transparent.raster_identity(), backed.raster_identity());
+        assert_eq!(transparent.background(), RasterBackground::Transparent);
+        let transparent_preview = rasterize_preview(&scene, transparent).unwrap();
+        let backed_preview = rasterize_preview(&scene, backed).unwrap();
+        assert_eq!(transparent_preview.pixels(), [0, 0, 255, 0]);
+        assert_eq!(backed_preview.pixels(), [0, 0, blue, 255]);
+        let transparent_output = rasterize_output(
+            &scene,
+            RasterBackground::Transparent,
+            Some(OutputRasterTarget::new(1, 1).unwrap()),
+            RasterAntialiasing::On,
+        )
+        .unwrap();
+        let black_output = rasterize_output(
+            &scene,
+            RasterBackground::OpaqueBlack,
+            Some(OutputRasterTarget::new(1, 1).unwrap()),
+            RasterAntialiasing::On,
+        )
+        .unwrap();
+        assert_eq!(transparent_preview, transparent_output);
+        assert_eq!(backed_preview, black_output);
+        assert_eq!(scene.identity().scene_fingerprint(), identity);
     }
 }
 
@@ -315,23 +331,65 @@ fn preview_background_preserves_faint_blue_before_quantization() {
 /// Panics if presentation backing crosses model or export boundaries.
 #[test]
 fn preview_model_backings_match_output_without_changing_transparent_sca() {
-    let target=PreviewRasterTarget::new(1,1).unwrap();
-    let output_target=Some(OutputRasterTarget::new(1,1).unwrap());
-    let cmyk=modeled_with_canvas(HalftoneChannelModel::Cmyk,1.0,1.0,vec![
-        RenderLayer::new(ChannelId(1),true,color(0.0,0.0,0.0,1.0),1.0,
-            GeometryOutput::CircularMarks(vec![mark(0.5,0.5,0.25,SiteScope::Canvas)])).unwrap()]);
-    let white=rasterize_preview(&cmyk,target.with_background(RasterBackground::OpaqueWhite)).unwrap();
-    let output=rasterize_output(&cmyk,RasterBackground::OpaqueWhite,output_target,RasterAntialiasing::On).unwrap();
-    assert_eq!(white,output);
-    assert_eq!(white.pixels()[3],255);
-    let sca=modeled_with_canvas(HalftoneChannelModel::SourceColorAlpha,1.0,1.0,vec![
-        RenderLayer::new_source_color(ChannelId(1),true,1.0,vec![SourceColorCircle{
-            mark:mark(0.5,0.5,0.25,SiteScope::Canvas),paint:color(0.0,0.0,1.0,1.0)
-        }]).unwrap()]);
-    let transparent=rasterize_preview(&sca,target).unwrap();
-    let output=rasterize_output(&sca,RasterBackground::Transparent,output_target,RasterAntialiasing::On).unwrap();
-    assert_eq!(transparent,output);
-    assert!(transparent.pixels()[3]<255);
+    let target = PreviewRasterTarget::new(1, 1).unwrap();
+    let output_target = Some(OutputRasterTarget::new(1, 1).unwrap());
+    let cmyk = modeled_with_canvas(
+        HalftoneChannelModel::Cmyk,
+        1.0,
+        1.0,
+        vec![
+            RenderLayer::new(
+                ChannelId(1),
+                true,
+                color(0.0, 0.0, 0.0, 1.0),
+                1.0,
+                GeometryOutput::CircularMarks(vec![mark(0.5, 0.5, 0.25, SiteScope::Canvas)]),
+            )
+            .unwrap(),
+        ],
+    );
+    let white =
+        rasterize_preview(&cmyk, target.with_background(RasterBackground::OpaqueWhite)).unwrap();
+    let output = rasterize_output(
+        &cmyk,
+        RasterBackground::OpaqueWhite,
+        output_target,
+        RasterAntialiasing::On,
+    )
+    .unwrap();
+    assert_eq!(white, output);
+    assert_eq!(white.pixels()[3], 255);
+    let sca = modeled_with_canvas(
+        HalftoneChannelModel::SourceColorAlpha,
+        1.0,
+        1.0,
+        vec![
+            RenderLayer::new_source_color(
+                ChannelId(1),
+                true,
+                1.0,
+                vec![SourceColorCircle {
+                    mark: mark(0.5, 0.5, 0.25, SiteScope::Canvas),
+                    paint: color(0.0, 0.0, 1.0, 1.0),
+                }],
+            )
+            .unwrap(),
+        ],
+    );
+    let transparent = rasterize_preview(&sca, target).unwrap();
+    let output = rasterize_output(
+        &sca,
+        RasterBackground::Transparent,
+        output_target,
+        RasterAntialiasing::On,
+    )
+    .unwrap();
+    assert_eq!(transparent, output);
+    assert_eq!(
+        transparent.pixels()[3],
+        255,
+        "the hard center sample contains solid source ink"
+    );
 }
 
 #[test]
@@ -688,7 +746,7 @@ fn svg_is_deterministic_clipped_and_uses_linear_to_srgb_color() {
     assert_eq!(svg, write_svg(&scene).expect("deterministic SVG"));
     assert!(svg.contains("width=\"10\" height=\"8\" viewBox=\"0 0 10 8\""));
     assert!(svg.contains("<clipPath id=\"canvas-clip\""));
-    assert!(svg.contains("fill=\"#00b7ff\" fill-opacity=\"0.72\""));
+    assert!(svg.contains("fill=\"#00b7ff\" fill-opacity=\"1\" opacity=\"0.72\""));
     let surface = rasterize_output(
         &scene,
         RasterBackground::Transparent,
@@ -947,8 +1005,11 @@ fn modeled_layers_keep_per_mark_coverage_opacity_visibility_and_straight_output(
     assert_eq!(edge[0], 255, "unassociation remains straight sRGBA");
 }
 
+/// Resolves original source paint order before applying whole-channel opacity exactly once.
+/// # Panics
+/// Panics if overlap dilutes RGB, builds opacity twice, reverses painter order or admits two layers.
 #[test]
-fn source_color_alpha_uses_stable_mark_source_over() {
+fn source_color_alpha_uses_stable_solid_plate_then_global_opacity() {
     let source_marks = vec![
         SourceColorCircle {
             mark: mark(3.5, 3.5, 1.0, SiteScope::Canvas),
@@ -959,13 +1020,26 @@ fn source_color_alpha_uses_stable_mark_source_over() {
             paint: color(0.0, 0.0, 1.0, 1.0),
         },
     ];
-    let layer = RenderLayer::new_source_color(ChannelId(8), true, 0.5, source_marks).unwrap();
-    let surface = rasterize(
-        &modeled(HalftoneChannelModel::SourceColorAlpha, vec![layer]),
-        RasterBackground::Transparent,
-    )
-    .unwrap();
-    assert_eq!(center(&surface), [156, 0, 213, 191]);
+    for reverse in [false, true] {
+        let mut ordered = source_marks.clone();
+        if reverse {
+            ordered.reverse();
+        }
+        let layer = RenderLayer::new_source_color(ChannelId(8), true, 0.5, ordered).unwrap();
+        let surface = rasterize(
+            &modeled(HalftoneChannelModel::SourceColorAlpha, vec![layer]),
+            RasterBackground::Transparent,
+        )
+        .unwrap();
+        assert_eq!(
+            center(&surface),
+            if reverse {
+                [255, 0, 0, 128]
+            } else {
+                [0, 0, 255, 128]
+            }
+        );
+    }
     assert!(
         RenderScene::new_modeled(
             CanvasSpec {
@@ -1097,18 +1171,16 @@ fn modeled_svg_is_one_editable_canvas_with_ordered_vector_channel_groups() {
     );
     let defs_end = rgb.find("</defs>").unwrap();
     let canvas = rgb.find("<g id=\"canvas\"").unwrap();
-    let channel_one = rgb
-        .find("<g id=\"channel-1\" style=\"mix-blend-mode:screen\">")
-        .unwrap();
-    let channel_two = rgb
-        .find("<g id=\"channel-2\" style=\"mix-blend-mode:screen\">")
-        .unwrap();
+    let channel_one = rgb.find("<g id=\"channel-1\" opacity=\"1\">").unwrap();
+    let channel_two = rgb.find("<g id=\"channel-2\" opacity=\"1\">").unwrap();
     assert!(defs_end < canvas && canvas < channel_one && channel_one < channel_two);
     assert_eq!(rgb.matches("<g id=\"channel-").count(), 2);
-    assert_eq!(rgb.matches("<circle ").count(), 2);
-    assert!(rgb.contains("id=\"channel-1-mark-0\""));
-    assert!(rgb.contains("id=\"channel-2-mark-0\""));
-    assert!(!rgb.contains("<feImage") && !rgb.contains("<filter") && !rgb.contains("data:image"));
+    assert_eq!(rgb.matches("<path ").count(), 2);
+    assert!(rgb.contains("id=\"channel-1-opaque-join-0\""));
+    assert!(rgb.contains("id=\"channel-2-opaque-join-0\""));
+    assert_eq!(rgb.matches("<feImage ").count(), 2);
+    assert!(rgb.contains("<filter id=\"rgb-fixed-addition\""));
+    assert!(!rgb.contains("data:image") && !rgb.contains("mix-blend-mode"));
     assert!(!rgb.contains("fill-opacity=\"0\" filter="));
     let cmyk = write_svg(&modeled(
         HalftoneChannelModel::Cmyk,
@@ -1121,10 +1193,11 @@ fn modeled_svg_is_one_editable_canvas_with_ordered_vector_channel_groups() {
     assert!(cmyk.contains("<title>Toniator CMYK halftone</title>"));
     assert!(cmyk.contains("<g id=\"cmyk-composition\" filter=\"url(#cmyk-fixed-transmittance)\">"));
     assert!(cmyk.contains("<filter id=\"cmyk-fixed-transmittance\""));
-    assert!(cmyk.contains("<g id=\"channel-4\" filter=\"url(#channel-4-atlas-slot)\">"));
-    assert!(cmyk.contains("<g id=\"channel-5\" filter=\"url(#channel-5-atlas-slot)\">"));
+    assert!(cmyk.contains("<g id=\"channel-4\" opacity=\"1\">"));
+    assert!(cmyk.contains("<g id=\"channel-5\" opacity=\"1\">"));
     assert_eq!(cmyk.matches("<g id=\"channel-").count(), 2);
-    assert!(!cmyk.contains("mix-blend-mode") && !cmyk.contains("<feImage"));
+    assert!(!cmyk.contains("mix-blend-mode"));
+    assert_eq!(cmyk.matches("<feImage ").count(), 2);
     assert!(!cmyk.contains("data:image"));
     let source_color = write_svg(&modeled(
         HalftoneChannelModel::SourceColorAlpha,
@@ -1149,8 +1222,8 @@ fn modeled_svg_is_one_editable_canvas_with_ordered_vector_channel_groups() {
             "<g id=\"canvas\" clip-path=\"url(#canvas-clip)\" style=\"isolation:isolate\">"
         )
     );
-    assert!(source_color.contains("<g id=\"channel-8\">"));
-    assert!(source_color.contains("id=\"channel-8-mark-0\""));
+    assert!(source_color.contains("<g id=\"channel-8\" opacity=\"1\">"));
+    assert!(source_color.contains("id=\"channel-8-output-0-mark-0\""));
     assert_eq!(source_color.matches("<g id=\"channel-").count(), 1);
     assert!(!source_color.contains("<filter"));
     assert!(!source_color.contains("mix-blend-mode"));
@@ -1173,8 +1246,8 @@ fn invisible_modeled_channels_keep_editable_geometry_but_do_not_render() {
         &rgb,
         &output.join("synthetic-rgb-hidden-channel.svg"),
         &output.join("synthetic-rgb-hidden-channel-inkscape.png"),
-        "<g id=\"channel-2\" style=\"mix-blend-mode:screen;display:none\">",
-        "channel-2-mark-0",
+        "<g id=\"channel-2\" style=\"display:none\">",
+        "channel-2-opaque-join-0",
         [255, 0, 0, 255],
     );
 
@@ -1191,8 +1264,8 @@ fn invisible_modeled_channels_keep_editable_geometry_but_do_not_render() {
         &cmyk,
         &output.join("synthetic-cmyk-hidden-channel.svg"),
         &output.join("synthetic-cmyk-hidden-channel-inkscape.png"),
-        "<g id=\"channel-5\" filter=\"url(#channel-5-atlas-slot)\" style=\"display:none\">",
-        "channel-5-mark-0",
+        "<g id=\"channel-5\" style=\"display:none\">",
+        "channel-5-opaque-join-0",
         [0, 255, 255, 255],
     );
 
@@ -1217,16 +1290,17 @@ fn invisible_modeled_channels_keep_editable_geometry_but_do_not_render() {
         &source,
         &output.join("synthetic-source-hidden-channel.svg"),
         &output.join("synthetic-source-hidden-channel-inkscape.png"),
-        "<g id=\"channel-8\" style=\"display:none\">",
-        "channel-8-mark-0",
+        "<g id=\"channel-8\" style=\"display:none\" opacity=\"1\">",
+        "channel-8-output-0-mark-0",
         [0, 0, 0, 0],
     );
 }
 
-/// Verifies editable RGB SVG retains opaque correspondence and the characterized fractional gap.
+/// Verifies current additive SVG against exact native colors and an independent viewer rounding control.
+/// # Panics
+/// Panics on lost live geometry, changed native arithmetic or viewer error beyond the qualified byte tolerance.
 #[test]
-fn editable_rgb_svg_has_opaque_semantic_correspondence_in_both_renderers_and_characterized_fractional_difference()
- {
+fn editable_rgb_svg_has_fixed_additive_correspondence_and_characterized_viewer_rounding() {
     let output = validation_output();
     let opaque = modeled_with_canvas(
         HalftoneChannelModel::Rgb,
@@ -1246,14 +1320,15 @@ fn editable_rgb_svg_has_opaque_semantic_correspondence_in_both_renderers_and_cha
         &opaque_native,
         &opaque_inkscape,
         [255, 255, 0, 255],
-        0,
+        1,
         &[
             "channel-1",
-            "channel-1-mark-0",
+            "channel-1-opaque-join-0",
             "channel-2",
-            "channel-2-mark-0",
+            "channel-2-opaque-join-0",
         ],
     );
+    assert_rgb_viewer_rounding_matches_independent_control(&opaque_inkscape, &output);
 
     let fractional = modeled_with_canvas(
         HalftoneChannelModel::Rgb,
@@ -1264,13 +1339,13 @@ fn editable_rgb_svg_has_opaque_semantic_correspondence_in_both_renderers_and_cha
             overlap_layer(2, color(0.0, 1.0, 0.0, 1.0), 0.5, 120.0),
         ],
     );
-    assert_fractional_svg_difference(
+    assert_fractional_svg_parity(
         &fractional,
         output.join("synthetic-rgb-screen-fractional.svg"),
         output.join("synthetic-rgb-screen-fractional-native.png"),
         output.join("synthetic-rgb-screen-fractional-inkscape.png"),
         [188, 188, 0, 255],
-        [170, 170, 0, 192],
+        2,
     );
 }
 
@@ -1299,9 +1374,9 @@ fn editable_cmyk_svg_has_fixed_transmittance_correspondence_for_opaque_and_fract
         1,
         &[
             "channel-4",
-            "channel-4-mark-0",
+            "channel-4-opaque-join-0",
             "channel-5",
-            "channel-5-mark-0",
+            "channel-5-opaque-join-0",
         ],
     );
 
@@ -1394,7 +1469,7 @@ fn assert_invisible_channel_is_editable_but_hidden(
     assert!(svg.contains("<g id=\"canvas\" clip-path=\"url(#canvas-clip)\""));
     assert!(svg.contains(hidden_group));
     assert!(svg.contains(&format!("id=\"{hidden_mark_id}\"")));
-    fs::write(svg_path, svg).unwrap();
+    fs::write(svg_path, &svg).unwrap();
     let native = rasterize(scene, RasterBackground::Transparent).unwrap();
     assert_eq!(surface_pixel(&native, 100, 80), expected_center);
     export_inkscape(svg_path, inkscape_path);
@@ -1416,6 +1491,46 @@ fn assert_invisible_channel_is_editable_but_hidden(
             "visible channel beside hidden group",
         );
     }
+    let shown_path = svg_path.with_extension("shown.svg");
+    let shown_png = inkscape_path.with_extension("shown.png");
+    fs::write(&shown_path, svg.replace(" style=\"display:none\"", "")).unwrap();
+    export_inkscape(&shown_path, &shown_png);
+    let shown = image::open(shown_png)
+        .unwrap()
+        .to_rgba8()
+        .get_pixel(100, 80)
+        .0;
+    assert!(shown[3] > 0);
+    assert_ne!(
+        shown, exported_center,
+        "unhiding retained original geometry changes the rendered plate"
+    );
+    assert!(inkscape_query_width(&shown_path, hidden_mark_id) > 0.0);
+}
+
+/// Independently reproduces the viewer's one-byte RGB rounding with constant opaque additive inputs.
+/// Native reference remains exact; only an identical external control authorizes the viewer tolerance.
+/// # Panics
+/// Panics if the standalone filter or modeled result differs beyond one byte from exact yellow.
+fn assert_rgb_viewer_rounding_matches_independent_control(
+    actual: &std::path::Path,
+    directory: &std::path::Path,
+) {
+    let svg = directory.join("independent-opaque-rgb-addition.svg");
+    let png = directory.join("independent-opaque-rgb-addition.png");
+    fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="160"><defs><g id="red"><rect width="200" height="160" fill="#ff0000"/></g><g id="green"><rect width="200" height="160" fill="#00ff00"/></g><filter id="add" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" x="0" y="0" width="200" height="160" color-interpolation-filters="linearRGB"><feImage x="0" y="0" width="200" height="160" href="#red" xlink:href="#red" result="red"/><feImage x="0" y="0" width="200" height="160" href="#green" xlink:href="#green" result="green"/><feComposite in="red" in2="green" operator="arithmetic" k2="1" k3="1"/></filter></defs><rect width="200" height="160" filter="url(#add)"/></svg>"##).unwrap();
+    export_inkscape(&svg, &png);
+    let control = image::open(png).unwrap().to_rgba8().get_pixel(100, 80).0;
+    assert_pixel_within(
+        control,
+        [255, 255, 0, 255],
+        1,
+        "independent opaque viewer control",
+    );
+    assert_eq!(
+        image::open(actual).unwrap().to_rgba8().get_pixel(100, 80).0,
+        control
+    );
 }
 
 /// Verifies fractional CMYK SVG output follows native fixed transmittance within renderer rounding.
@@ -1458,63 +1573,62 @@ fn assert_pixel_within(actual: [u8; 4], expected: [u8; 4], tolerance: u8, contex
         );
     }
 }
-/// Compares native and Inkscape fractional output against separately specified compositor expectations.
-///
+/// Returns this current channel-opacity validation root without rewriting earlier stage evidence.
 /// # Panics
-/// Panics if fixture construction, serialization, artifact I/O, or the asserted consumer behavior fails.
-
-fn assert_fractional_svg_difference(
-    scene: &RenderScene,
-    svg_path: std::path::PathBuf,
-    native_path: std::path::PathBuf,
-    inkscape_path: std::path::PathBuf,
-    expected_native: [u8; 4],
-    expected_inkscape: [u8; 4],
-) {
-    fs::write(&svg_path, write_svg(scene).expect("SVG serialization")).unwrap();
-    let native = rasterize(scene, RasterBackground::Transparent).unwrap();
-    fs::write(&native_path, encode_png(&native).unwrap()).unwrap();
-    export_inkscape(&svg_path, &inkscape_path);
-    let native_center = surface_pixel(&native, 100, 80);
-    let inkscape_center = image::open(&inkscape_path)
-        .unwrap()
-        .to_rgba8()
-        .get_pixel(100, 80)
-        .0;
-    assert_eq!(native_center, expected_native);
-    assert_eq!(inkscape_center, expected_inkscape);
-    assert_ne!(
-        native_center, inkscape_center,
-        "fractional correspondence is intentionally not pixel parity"
-    );
-}
-
+/// Panics if the owned validation directory cannot be created.
 fn validation_output() -> std::path::PathBuf {
-    let output =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/validation/stage-9c");
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/validation/top-level-channel-opacity/render-scene");
     fs::create_dir_all(&output).unwrap();
     output
 }
 
+/// Creates a viewer command using only this test target's profile and no desktop/session buses.
+/// # Panics
+/// Panics if owned profile directories cannot be created.
+fn owned_inkscape_command() -> Command {
+    let mut command = Command::new("inkscape");
+    for name in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "AT_SPI_BUS_ADDRESS",
+    ] {
+        command.env_remove(name);
+    }
+    for name in ["CONFIG", "DATA", "CACHE", "STATE"] {
+        let directory = validation_output().join(format!("viewer-{}", name.to_ascii_lowercase()));
+        fs::create_dir_all(&directory).unwrap();
+        command.env(format!("XDG_{name}_HOME"), directory);
+    }
+    command
+}
+
+/// Runs one independent PNG export in an isolated headless profile under the shared viewer lock.
+/// # Panics
+/// Panics if viewer startup, file IO or export fails.
 fn export_inkscape(svg_path: &std::path::Path, png_path: &std::path::Path) {
     let inkscape_guard = inkscape_lock().lock().unwrap();
-    let status = Command::new("inkscape")
+    let status = owned_inkscape_command()
         .arg(svg_path)
         .arg("--export-type=png")
         .arg(format!("--export-filename={}", png_path.display()))
-        .status()
+        .output()
         .unwrap();
     drop(inkscape_guard);
     assert!(
-        status.success(),
+        status.status.success(),
         "Inkscape export for {}",
         svg_path.display()
     );
 }
 
+/// Reads one live retained SVG geometry width through the same isolated independent viewer.
+/// # Panics
+/// Panics if the live ID is absent or the viewer returns a nonnumeric result.
 fn inkscape_query_width(svg_path: &std::path::Path, id: &str) -> f64 {
     let inkscape_guard = inkscape_lock().lock().unwrap();
-    let output = Command::new("inkscape")
+    let output = owned_inkscape_command()
         .arg(svg_path)
         .arg(format!("--query-id={id}"))
         .arg("--query-width")

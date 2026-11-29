@@ -8,7 +8,35 @@ use document schema 17/container 2. The matching source checkpoint is
 The [manifest](manifest.json) records every delivered asset's SHA-256, dimensions,
 alpha statistics, source/project association, and animation metadata.
 
-## Alpha and garment print preparation
+## Current source-color print behavior
+
+Current **Source color + alpha** output uses discrete solid source-colored marks.
+Source alpha controls their footprint; it does not dilute positive mark paint.
+At channel Opacity 100%, ordinary transparent PNG has only alpha 0 or 255,
+without enabling garment preparation. Accurate preview follows the same hard
+pixel-center rule. PNG Antialiasing shows Off for this model; RGB/CMYK retain
+their selected AA choice when switching models.
+
+Channel **Opacity** scales the completed channel once: 96% gives covered alpha
+245 and 50% gives 128, including true overlaps. It does not change geometry,
+source colors, response curves, or mark count. Zero makes the channel invisible;
+the ordinary visibility and animation controls remain available. Automatic PNG
+backing stays transparent; explicit white/black backing is applied afterward.
+
+SVG preserves original editable shapes, opaque positive fills, IDs and painter
+order with one opacity group. `shape-rendering="crispEdges"` is a viewer hint,
+not a universal SVG rasterization guarantee. Toniator PNG defines the print
+pixels. Inkscape supports explicit hard PNG export using
+`--export-png-antialias=0`.
+
+The optional **Prepare for garment printing** path still supplies physical
+size/DPI and cleanup. It thresholds final alpha at 128 before enabled corrections,
+including deliberately reduced global opacity. It is not needed for solid alpha
+at 100% Source color + alpha opacity.
+
+<a id="alpha-and-garment-print-preparation"></a>
+
+## Archival alpha and garment print preparation (0.4.5)
 
 Source: [transparent portrait cut-out](source-cutout.png), 1254×1254 RGBA.
 It is an AI background-extraction edit of the
@@ -21,7 +49,7 @@ Poisson-disk circular marks, base density 90 (Feature size approximately 1.111),
 and Variable marks with maximum fill 0.5. This deliberately leaves visible gaps
 and retains the cut-out silhouette. The raw exports have no blue background.
 
-### Reproduce the three PNGs
+### Original 0.4.5 settings for the three PNGs
 
 1. Open the project and choose **Main Menu → Export image…**, PNG, and a destination.
 2. For [ordinary alpha](portrait-alpha.png), leave **Prepare for garment printing**
@@ -58,7 +86,7 @@ Their [ordinary region](screenshots/alpha-zoom.png) and
 that native viewport, located through private AT-SPI bounds plus the private
 Sway window position. No resizing, flattening, or repainting is applied.
 
-Exact alpha checks on the original 2000×2000 files:
+These checks describe the unchanged **archival** 2000×2000 files, not current export defaults:
 
 | Output | Alpha range | Fractional-alpha pixels | Operation |
 | --- | --- | ---: | --- |

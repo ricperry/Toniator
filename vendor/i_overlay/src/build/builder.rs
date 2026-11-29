@@ -46,7 +46,7 @@ pub(crate) trait GraphNode {
 }
 
 pub(crate) struct GraphBuilder<C, N, I: IntNumber + Expiration, D = ()> {
-    sweep_runner: SweepRunner<C, I>,
+    pub(super) sweep_runner: SweepRunner<C, I>,
     pub(super) links: Vec<OverlayLink<I, D>>,
     pub(super) nodes: Vec<N>,
     pub(super) fills: Vec<SegmentFill>,

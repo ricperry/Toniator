@@ -166,7 +166,8 @@ fn error(message: &'static str) -> RenderError {
 impl PreviewRoot {
     /// Prepares complete canvas geometry once without allocating full-root pixels or publishing it.
     /// Ordered cumulative debt is checked later per whole sampled region; local errors can therefore
-    /// precede a cumulative debt rejection on this opt-in route. Ordinary render paths stay eager.
+    /// precede a cumulative debt rejection on this opt-in route. Source-colored roots instead
+    /// retain the shared hard-sampled solid-ink paths, without area-Boolean approximation debt.
     /// # Errors
     /// Returns frame, materialization, allocation, local precision, cancellation or consumed-work errors.
     pub fn new(
@@ -212,7 +213,7 @@ impl PreviewRoot {
         };
         let mut work = RasterWork::with_progress(
             limits,
-            RasterAntialiasing::On,
+            output_antialiasing(scene.model, RasterAntialiasing::On),
             cancelled,
             0,
             &ignore_raster_progress,
@@ -564,6 +565,7 @@ impl RootSnapshot {
         self.paint_for_storage(region, cancelled)
     }
     /// Paints unchanged fixed-root pixels into private storage without granting display permission.
+    /// Source-colored roots use original hard centers and authored painter order at this root scale.
     /// Root/generation validation remains required at storage acceptance and whole-view certification
     /// remains required at presentation. No Boolean work, debt reset or new accuracy allowance occurs.
     /// # Errors
@@ -579,7 +581,7 @@ impl RootSnapshot {
                 max_flattened_edges: 0,
                 max_boolean_operations: 0,
             },
-            RasterAntialiasing::On,
+            output_antialiasing(self.model, RasterAntialiasing::On),
             cancelled,
             0,
             &ignore_raster_progress,

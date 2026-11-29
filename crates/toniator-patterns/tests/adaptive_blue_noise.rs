@@ -82,6 +82,7 @@ fn endpoint(blue_noise: bool, tone: f64) -> CanonicalMarkRealization {
 }
 
 /// Distinguishes producer/cache identities even when empty or full endpoint geometry is identical.
+/// Both modes retain their construction-owned disjoint-cell coverage independently of sampling.
 /// # Panics
 /// Panics if a mode aliases realization identity or changes exact shared endpoint silhouettes.
 #[test]
@@ -89,6 +90,14 @@ fn adaptive_blue_noise_endpoint_geometry_matches_but_mode_identity_remains_disti
     for tone in [0.0, 1.0] {
         let nearest = endpoint(false, tone);
         let mixed = endpoint(true, tone);
+        assert_eq!(
+            nearest.paint_partition,
+            CanonicalMarkPaintPartition::DisjointCells
+        );
+        assert_eq!(
+            mixed.paint_partition,
+            CanonicalMarkPaintPartition::DisjointCells
+        );
         assert_eq!(nearest.family_fingerprint, mixed.family_fingerprint);
         assert_eq!(nearest.marks, mixed.marks);
         assert_ne!(

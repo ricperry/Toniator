@@ -256,6 +256,8 @@ fn geometry(
 /// Source quadrature error for arbitrary images is not bounded; mask area error is bounded by
 /// perimeter times sqrt(2)/256 plus four boundary-grid pixels before analytic normalization.
 /// Stable indexed parallel collection preserves publication order and fixed score arithmetic.
+/// Each selected silhouette remains in its distinct square cell under the family's shared affine
+/// placement; the output declares that structural coverage partition for solid-paint consumers.
 /// # Errors
 /// Rejects unsupported Uniform probes, sampling, geometry, allocation bounds or cancellation.
 #[allow(clippy::too_many_arguments)]
@@ -412,6 +414,7 @@ pub(super) fn realize(
     } else {
         b"adaptive-square-nearest-area-v1".as_slice()
     });
+    bytes.extend(b"disjoint-cell-coverage-v1");
     append_source_identity(&mut bytes, source);
     append_source_mapping_identity(&mut bytes, request.mapping);
     for mark in &marks {
@@ -432,6 +435,7 @@ pub(super) fn realize(
             source_identity: source.identity().clone(),
             response: request.response,
             marks,
+            paint_partition: toniator_geometry::CanonicalMarkPaintPartition::DisjointCells,
             paints,
             usage: SiteUsageSet::new(family.site_set().product_mechanism_id(), used)?,
         },

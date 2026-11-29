@@ -1278,7 +1278,7 @@ struct RasterCacheKey {
     max_flattened_raster_edges: usize,
 }
 
-const TRANSPARENT_RASTER_CONTRACT_ID: &str = "toniator-render-transparent-raster-area-v2";
+const TRANSPARENT_RASTER_CONTRACT_ID: &str = "toniator-render-transparent-raster-area-ink-v3";
 
 #[derive(Clone)]
 struct DerivedCacheSnapshot {
@@ -1867,7 +1867,7 @@ fn evaluate_channel_diagnostic_cached_with_cancellation(
     let source_key = request.source.cache_key();
     // Preflight above remains authoritative. Decode deliberately occurs before
     // the family lookup so decoded-pixel identity participates downstream.
-    let (source, source_disposition) =
+    let (decoded_source, source_disposition) =
         evaluate_stage(EvaluationStage::Decode, cancellation, || {
             match &cache.source {
                 Some((key, source)) if *key == source_key => {
@@ -1879,6 +1879,9 @@ fn evaluate_channel_diagnostic_cached_with_cancellation(
                     .map(|source| (source, CacheDisposition::Miss)),
             }
         })?;
+    let source = Arc::new(decoded_source.as_ref().clone()
+        .with_cmyk_black_generation(document.cmyk_black_generation())
+        .map_err(EvaluationError::from_sampling)?);
     let mut definition_key = family_definition_key(definition);
     definition_key.resolved_source_weighting = resolved_source_weighting(&plan.family);
     definition_key.dispersion_target_range = plan
@@ -2044,7 +2047,7 @@ fn evaluate_channel_diagnostic_cached_with_cancellation(
     };
     let transaction = CacheTransaction {
         source: matches!(source_disposition, CacheDisposition::Miss)
-            .then(|| (source_key, source.clone())),
+            .then(|| (source_key, decoded_source.clone())),
         family: matches!(family_disposition, CacheDisposition::Miss)
             .then(|| (family_key, family.clone())),
         realization: matches!(realization_disposition, CacheDisposition::Miss)
@@ -2568,36 +2571,65 @@ pub fn prepare_pending_raw_preset(
     } else if let Some(topology) = candidate.channel_topology() {
         topology.channels().iter().map(|channel| channel.id).collect()
     } else {
-        return Err(EvaluationError::new("preset.channels", "Preset has no supported channel authority"));
+        return Err(EvaluationError::new(
+            "preset.channels",
+            "Preset has no supported channel authority",
+        ));
     };
     for entry in &raw_named {
         if !active_ids.contains(&entry.channel_id) {
-            return Err(EvaluationError::new("preset.raw_response.named", "former named response targets a foreign channel"));
+            return Err(EvaluationError::new(
+                "preset.raw_response.named",
+                "former named response targets a foreign channel",
+            ));
         }
-        let effective = candidate.effective_channel_pattern(entry.channel_id).map_err(EvaluationError::from_domain)?;
-        if effective.output_settings.len() != 1 || effective.output_settings[0].output_layer_id != entry.output_layer_id {
-            return Err(EvaluationError::new("preset.raw_response.named", "former named response targets a foreign output"));
+        let effective = candidate
+            .effective_channel_pattern(entry.channel_id)
+            .map_err(EvaluationError::from_domain)?;
+        if effective.output_settings.len() != 1
+            || effective.output_settings[0].output_layer_id != entry.output_layer_id
+        {
+            return Err(EvaluationError::new(
+                "preset.raw_response.named",
+                "former named response targets a foreign output",
+            ));
         }
     }
     let mut end_keys = BTreeSet::new();
     for entry in &raw_end {
-        let TemporalEndOverride::Scalar(value) = entry else { continue };
-        if !is_preset_coverage_field(value.field) { continue; }
+        let TemporalEndOverride::Scalar(value) = entry else {
+            continue;
+        };
+        if !is_preset_coverage_field(value.field) {
+            continue;
+        }
         if !end_keys.insert((value.target, value.field)) {
-            return Err(EvaluationError::new("preset.raw_end.duplicate", "former response End tracks must have unique targets and fields"));
+            return Err(EvaluationError::new(
+                "preset.raw_end.duplicate",
+                "former response End tracks must have unique targets and fields",
+            ));
         }
         let PropertyTarget::ChannelOutput(channel_id, output_id) = value.target else {
-            return Err(EvaluationError::new("preset.raw_end.target", "former response End must target a channel output"));
+            return Err(EvaluationError::new(
+                "preset.raw_end.target",
+                "former response End must target a channel output",
+            ));
         };
         if !active_ids.contains(&channel_id) {
-            return Err(EvaluationError::new("preset.raw_end.target", "former response End targets a foreign channel"));
+            return Err(EvaluationError::new(
+                "preset.raw_end.target",
+                "former response End targets a foreign channel",
+            ));
         }
         let effective = candidate.effective_channel_pattern(channel_id).map_err(EvaluationError::from_domain)?;
         if effective.output_settings.len() != 1
             || effective.output_settings[0].output_layer_id != output_id
             || !preset_response_fields(&effective.output_settings[0].response).contains(&value.field)
         {
-            return Err(EvaluationError::new("preset.raw_end.target", "former response End targets a foreign or incompatible output"));
+            return Err(EvaluationError::new(
+                "preset.raw_end.target",
+                "former response End targets a foreign or incompatible output",
+            ));
         }
     }
     let mut pool = candidate.saved_calibrations().iter().map(|entry| entry.artifact.clone()).collect::<Vec<_>>();
@@ -2635,20 +2667,47 @@ pub fn prepare_pending_raw_preset(
     let mut converted_named = Vec::<ChannelResponseOverride>::new();
     for channel_id in active_ids.iter().copied() {
         if is_cancelled() {
-            return Err(EvaluationError::new("preset.calibration.cancelled", "Preset preparation cancelled"));
+            return Err(EvaluationError::new(
+                "preset.calibration.cancelled",
+                "Preset preparation cancelled",
+            ));
         }
         let effective = candidate.effective_channel_pattern(channel_id).map_err(EvaluationError::from_domain)?;
         let [output] = effective.output_settings.as_slice() else {
-            return Err(EvaluationError::new("preset.output", "former response Preset requires exactly one active output"));
+            return Err(EvaluationError::new(
+                "preset.output",
+                "former response Preset requires exactly one active output",
+            ));
         };
-        let saved = candidate.saved_calibration_for(channel_id).map_err(EvaluationError::from_domain)?
-            .ok_or(EvaluationError::new("preset.calibration", "active Preset calibration is missing"))?;
-        let original = raw_named.iter().find(|entry| entry.channel_id == channel_id && entry.output_layer_id == output.output_layer_id);
-        let mut response = original.map(|entry| entry.response.clone()).unwrap_or_else(|| match &output.response {
-            PatternGeometryResponse::Marks(_) => ChannelOutputResponse::Marks { minimum_fill: None, maximum_fill: None, density_mode: None, size_scale: None },
-            PatternGeometryResponse::Connected(_) => ChannelOutputResponse::Connected { minimum_thickness: None, maximum_thickness: None },
-            PatternGeometryResponse::Regions(_) => ChannelOutputResponse::Regions { minimum_fill: None, maximum_fill: None, sampling: None },
+        let saved = candidate
+            .saved_calibration_for(channel_id)
+            .map_err(EvaluationError::from_domain)?
+            .ok_or(EvaluationError::new(
+                "preset.calibration",
+                "active Preset calibration is missing",
+            ))?;
+        let original = raw_named.iter().find(|entry| {
+            entry.channel_id == channel_id && entry.output_layer_id == output.output_layer_id
         });
+        let mut response = original
+            .map(|entry| entry.response.clone())
+            .unwrap_or_else(|| match &output.response {
+                PatternGeometryResponse::Marks(_) => ChannelOutputResponse::Marks {
+                    minimum_fill: None,
+                    maximum_fill: None,
+                    density_mode: None,
+                    size_scale: None,
+                },
+                PatternGeometryResponse::Connected(_) => ChannelOutputResponse::Connected {
+                    minimum_thickness: None,
+                    maximum_thickness: None,
+                },
+                PatternGeometryResponse::Regions(_) => ChannelOutputResponse::Regions {
+                    minimum_fill: None,
+                    maximum_fill: None,
+                    sampling: None,
+                },
+            });
         let mut needs_entry = original.is_some();
         for field in preset_response_fields(&output.response) {
             let explicit = original.and_then(|entry| preset_named_endpoint(&entry.response, field));
@@ -2660,7 +2719,11 @@ pub fn prepare_pending_raw_preset(
             set_preset_named_endpoint(&mut response, field, needed.then_some(converted));
         }
         if needs_entry {
-            converted_named.push(ChannelResponseOverride { channel_id, output_layer_id: output.output_layer_id, response });
+            converted_named.push(ChannelResponseOverride {
+                channel_id,
+                output_layer_id: output.output_layer_id,
+                response,
+            });
         }
     }
     candidate = candidate.with_response_authority(converted_all, converted_named).map_err(EvaluationError::from_domain)?;
@@ -2695,37 +2758,73 @@ fn convert_preset_raw_end(
     raw_end: &[TemporalEndOverride],
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<TemporalEndOverride>, EvaluationError> {
-    let mut converted = raw_end.iter().filter(|entry| !matches!(entry,
-        TemporalEndOverride::Scalar(value) if is_preset_coverage_field(value.field)
-    )).cloned().collect::<Vec<_>>();
+    let mut converted = raw_end
+        .iter()
+        .filter(|entry| {
+            !matches!(entry,
+                TemporalEndOverride::Scalar(value) if is_preset_coverage_field(value.field)
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
     for entry in raw_end {
-        let TemporalEndOverride::Scalar(value) = entry else { continue };
-        if !is_preset_coverage_field(value.field) { continue; }
+        let TemporalEndOverride::Scalar(value) = entry else {
+            continue;
+        };
+        if !is_preset_coverage_field(value.field) {
+            continue;
+        }
         if !matches!(value.target, PropertyTarget::ChannelOutput(_, _)) {
-            return Err(EvaluationError::new("preset.raw_end.target", "former response End has an unsupported target"));
+            return Err(EvaluationError::new(
+                "preset.raw_end.target",
+                "former response End has an unsupported target",
+            ));
         }
     }
     let active_ids: Vec<ChannelId> = if let Some(channels) = candidate.channels() {
         channels.iter().map(|channel| channel.id).collect()
     } else {
-        candidate.channel_topology().ok_or(EvaluationError::new("preset.channels", "Preset has no supported channel authority"))?
-            .channels().iter().map(|channel| channel.id).collect()
+        candidate
+            .channel_topology()
+            .ok_or(EvaluationError::new(
+                "preset.channels",
+                "Preset has no supported channel authority",
+            ))?
+            .channels()
+            .iter()
+            .map(|channel| channel.id)
+            .collect()
     };
     for channel_id in active_ids {
         if is_cancelled() {
-            return Err(EvaluationError::new("preset.calibration.cancelled", "Preset preparation cancelled"));
+            return Err(EvaluationError::new(
+                "preset.calibration.cancelled",
+                "Preset preparation cancelled",
+            ));
         }
         let effective = candidate.effective_channel_pattern(channel_id).map_err(EvaluationError::from_domain)?;
         let [output] = effective.output_settings.as_slice() else {
-            return Err(EvaluationError::new("preset.output", "former response Preset requires exactly one active output"));
+            return Err(EvaluationError::new(
+                "preset.output",
+                "former response Preset requires exactly one active output",
+            ));
         };
-        let saved = candidate.saved_calibration_for(channel_id).map_err(EvaluationError::from_domain)?
-            .ok_or(EvaluationError::new("preset.calibration", "active Preset calibration is missing"))?;
+        let saved = candidate
+            .saved_calibration_for(channel_id)
+            .map_err(EvaluationError::from_domain)?
+            .ok_or(EvaluationError::new(
+                "preset.calibration",
+                "active Preset calibration is missing",
+            ))?;
         for field in preset_response_fields(&output.response) {
             let named_end = raw_end.iter().find_map(|entry| match entry {
                 TemporalEndOverride::Scalar(value)
-                    if value.target == PropertyTarget::ChannelOutput(channel_id, output.output_layer_id)
-                        && value.field == field => Some(value),
+                    if value.target
+                        == PropertyTarget::ChannelOutput(channel_id, output.output_layer_id)
+                        && value.field == field =>
+                {
+                    Some(value)
+                }
                 _ => None,
             });
             let Some(named_end) = named_end else { continue };
@@ -3347,7 +3446,11 @@ impl EvaluationCompletion {
 enum DocumentJobOutput {
     Raster,
     Scene,
-    SceneRaster(Box<SceneEvaluationResult>, SceneCacheDiagnostics, PreviewRasterTarget),
+    SceneRaster(
+        Box<SceneEvaluationResult>,
+        SceneCacheDiagnostics,
+        PreviewRasterTarget,
+    ),
 }
 
 /// Captures one immutable document job and private accepted-cache snapshot.
@@ -4866,7 +4969,7 @@ fn evaluate_cached_scene(
     cancellation.report_progress(EvaluationProgressStage::DecodingSource, 50, 0);
     let source_key = request.source.cache_key();
     let decode_started = Instant::now();
-    let (source, source_hit) = match &accepted.decoded_source {
+    let (decoded_source, source_hit) = match &accepted.decoded_source {
         Some((key, value)) if *key == source_key => (Arc::clone(value), CacheDisposition::Hit),
         _ => (
             evaluate_stage(EvaluationStage::Decode, cancellation, || {
@@ -4879,6 +4982,9 @@ fn evaluate_cached_scene(
             CacheDisposition::Miss,
         ),
     };
+    let source = Arc::new(decoded_source.as_ref().clone()
+        .with_cmyk_black_generation(document.cmyk_black_generation())
+        .map_err(EvaluationError::from_sampling)?);
     if let Some(performance) = performance.as_deref_mut() {
         let source_pixels = usize::try_from(source.identity().width)
             .ok()
@@ -5734,7 +5840,7 @@ fn evaluate_cached_scene(
         },
         transaction: DocumentCacheTransaction {
             raster_only: false,
-            decoded_source: (source_hit == CacheDisposition::Miss).then_some((source_key, source)),
+            decoded_source: (source_hit == CacheDisposition::Miss).then_some((source_key, decoded_source)),
             families: families
                 .into_iter()
                 .map(|(key, family, _)| (key, family))
@@ -5807,6 +5913,7 @@ enum DocumentRealization {
     Canonical {
         geometry: Arc<GeometryOutput>,
         paints: Option<Arc<Vec<toniator_domain::ColorValue>>>,
+        paint_partition: toniator_patterns::CanonicalMarkPaintPartition,
         fingerprint: String,
     },
     Strokes {
@@ -5898,7 +6005,8 @@ fn cache_source_color_realization(
     }
 }
 
-/// Moves one generalized canonical-mark output into shared cache/scene payloads.
+/// Moves one generalized canonical-mark output and its construction-owned coverage partition into
+/// shared cache/scene payloads; presentation edits reuse both without regenerating geometry.
 fn cache_canonical_mark_realization(
     value: toniator_patterns::TypedRealization<CanonicalMarkRealization>,
 ) -> (DocumentRealization, SiteUsageSet) {
@@ -5908,6 +6016,7 @@ fn cache_canonical_mark_realization(
         DocumentRealization::Canonical {
             geometry: Arc::new(GeometryOutput::CanonicalMarks(output.marks)),
             paints: shared_sampled_paints(output.paints),
+            paint_partition: output.paint_partition,
             fingerprint: output.realization_fingerprint,
         },
         usage,
@@ -7526,16 +7635,24 @@ fn document_render_color(channel: &ModeledChannelState) -> toniator_domain::Colo
 /// This clones only `Arc` handles. Geometry, sampled paint, cache identity,
 /// diagnostics, and usage stay immutable; the containing layer performs the
 /// sole renderer validation before publication.
+/// Construction-owned mark partitions stay attached to the exact cached geometry allocation.
 fn document_render_output(
     output: &DocumentOutputRealization,
 ) -> toniator_render::RenderOutputLayer {
     let _capability = &output.capability;
     let _setting = &output.setting;
+    let partition = match &output.realization {
+        DocumentRealization::Canonical {
+            paint_partition, ..
+        } => *paint_partition,
+        _ => toniator_patterns::CanonicalMarkPaintPartition::OrderedPrimitives,
+    };
     toniator_render::RenderOutputLayer::from_shared(
         output.output_layer_id,
         Arc::clone(output.realization.geometry()),
         output.realization.primitive_paints().map(Arc::clone),
     )
+    .with_mark_paint_partition(partition)
 }
 fn aggregate_document_identity<'a>(
     prefix: &str,
@@ -9042,12 +9159,17 @@ pub(crate) mod test_support {
     /// Panics if an old Uniform realization survives a changed saved radius or a transient fit runs.
     #[test]
     fn ton018_uniform_replacement_rekeys_realization() {
-        use toniator_domain::{CalibrationKnot, MarkDensityMode, PatternStructureRecipe,
-            SiteDensityModulation, UniformCalibration};
+        use toniator_domain::{
+            CalibrationKnot, MarkDensityMode, PatternStructureRecipe, SiteDensityModulation,
+            UniformCalibration,
+        };
         uniform_density::FIT_ENTRY_COUNT.store(0, Ordering::Relaxed);
         let source_id = SourceReferenceId::new("saved-uniform-replacement").unwrap();
         let document = Document::new_default_document(
-            CanvasSpec { width: 1024.0, height: 1024.0 },
+            CanvasSpec {
+                width: 1024.0,
+                height: 1024.0,
+            },
             SourceReference::Assigned(source_id),
         ).unwrap();
         let mut history = DocumentHistory::new(DocumentSession::new(document).unwrap());
@@ -9058,49 +9180,117 @@ pub(crate) mod test_support {
         } else {
             panic!("even-random-circles must remain a random-site Pattern");
         }
-        let base_definition = history.document().pattern_definition_for(ChannelId(1)).unwrap().clone();
-        history.apply(&DocumentCommand::ReplaceChannelPatternDefinitionOverrideRecipe {
-            base: history.document().pattern_settings().clone(),
-            channel_id: ChannelId(1),
-            base_definition,
-            recipe,
-        }).unwrap();
+        let base_definition = history
+            .document()
+            .pattern_definition_for(ChannelId(1))
+            .unwrap()
+            .clone();
+        history
+            .apply(
+                &DocumentCommand::ReplaceChannelPatternDefinitionOverrideRecipe {
+                    base: history.document().pattern_settings().clone(),
+                    channel_id: ChannelId(1),
+                    base_definition,
+                    recipe,
+                },
+            )
+            .unwrap();
         let base = history.document().response_settings().clone();
-        history.apply(&DocumentCommand::SetAllResponseField {
-            base,
-            edit: toniator_domain::DocumentResponseFieldEdit::MarkDensityMode(MarkDensityMode::Uniform),
-        }).unwrap();
-        let output_id = history.document().effective_channel_pattern(ChannelId(1)).unwrap()
-            .output_settings[0].output_layer_id;
-        assert_eq!(history.document().effective_mark_density(ChannelId(1), output_id).unwrap().mode, MarkDensityMode::Uniform);
-        let binding = toniator_domain::CalibrationBinding::for_channel(history.document(), ChannelId(1)).unwrap();
+        history
+            .apply(&DocumentCommand::SetAllResponseField {
+                base,
+                edit: toniator_domain::DocumentResponseFieldEdit::MarkDensityMode(
+                    MarkDensityMode::Uniform,
+                ),
+            })
+            .unwrap();
+        let output_id = history
+            .document()
+            .effective_channel_pattern(ChannelId(1))
+            .unwrap()
+            .output_settings[0]
+            .output_layer_id;
+        assert_eq!(
+            history
+                .document()
+                .effective_mark_density(ChannelId(1), output_id)
+                .unwrap()
+                .mode,
+            MarkDensityMode::Uniform
+        );
+        let binding =
+            toniator_domain::CalibrationBinding::for_channel(history.document(), ChannelId(1))
+                .unwrap();
         let raw = vec![
-            CalibrationKnot { input: 0.0, coverage: 0.0 },
-            CalibrationKnot { input: 2.0, coverage: 1.0 },
+            CalibrationKnot {
+                input: 0.0,
+                coverage: 0.0,
+            },
+            CalibrationKnot {
+                input: 2.0,
+                coverage: 1.0,
+            },
         ];
-        let uniform = |radius| UniformCalibration::new(radius, vec![
-            CalibrationKnot { input: 0.0, coverage: 0.0 },
-            CalibrationKnot { input: 1.0, coverage: 1.0 },
-        ]).unwrap();
-        let artifact = toniator_domain::SavedCalibration::new(binding.clone(), raw.clone(), Some(uniform(0.3))).unwrap();
+        let uniform = |radius| {
+            UniformCalibration::new(
+                radius,
+                vec![
+                    CalibrationKnot {
+                        input: 0.0,
+                        coverage: 0.0,
+                    },
+                    CalibrationKnot {
+                        input: 1.0,
+                        coverage: 1.0,
+                    },
+                ],
+            )
+            .unwrap()
+        };
+        let artifact = toniator_domain::SavedCalibration::new(
+            binding.clone(),
+            raw.clone(),
+            Some(uniform(0.3)),
+        )
+        .unwrap();
         let base = history.document().clone();
         history.attach_saved_calibration(&base, history.revision(), ChannelId(1), artifact).unwrap();
         let scheduler = EvaluationScheduler::new_with_limits(EvaluationLimits::default()).unwrap();
         let bytes = valid_document_bytes();
-        scheduler.submit(document_request_for_source(history.session(), "saved-uniform-replacement", Arc::clone(&bytes))).unwrap();
+        scheduler
+            .submit(document_request_for_source(
+                history.session(),
+                "saved-uniform-replacement",
+                Arc::clone(&bytes),
+            ))
+            .unwrap();
         let first = wait_for_document_completion(&scheduler);
         assert!(first.result().is_some(), "{:?}", first.error());
         assert!(scheduler.accept_completion(&first, history.session()).unwrap());
         let before = {
             let state = scheduler.state.lock().unwrap();
-            Arc::clone(&state.cache.realizations.iter()
-                .find(|(key, _)| key.uniform_calibration.is_some())
-                .expect("Uniform mode must carry saved identity").1)
+            Arc::clone(
+                &state
+                    .cache
+                    .realizations
+                    .iter()
+                    .find(|(key, _)| key.uniform_calibration.is_some())
+                    .expect("Uniform mode must carry saved identity")
+                    .1,
+            )
         };
         let replacement = toniator_domain::SavedCalibration::new(binding, raw, Some(uniform(0.45))).unwrap();
         let base = history.document().clone();
-        history.attach_saved_calibration(&base, history.revision(), ChannelId(1), replacement).unwrap();
-        scheduler.submit(document_request_for_source(history.session(), "saved-uniform-replacement", bytes)).unwrap();
+        history
+            .attach_saved_calibration(&base, history.revision(), ChannelId(1), replacement)
+            .unwrap();
+        scheduler
+            .submit(document_request_for_source(
+                history.session(),
+                "saved-uniform-replacement",
+                bytes,
+            ))
+            .unwrap();
         let second = wait_for_document_completion(&scheduler);
         assert!(second.result().is_some(), "{:?}", second.error());
         assert!(scheduler.accept_completion(&second, history.session()).unwrap());
@@ -9110,8 +9300,13 @@ pub(crate) mod test_support {
         assert!(!Arc::ptr_eq(&before, after), "Uniform realization cache reused an obsolete artifact");
         assert_eq!(key.uniform_calibration.as_ref().unwrap().uniform().unwrap().radius_per_nominal_spacing(), 0.45);
         drop(state);
-        scheduler.submit(document_request_for_source(history.session(),
-            "saved-uniform-replacement", flat_document_bytes())).unwrap();
+        scheduler
+            .submit(document_request_for_source(
+                history.session(),
+                "saved-uniform-replacement",
+                flat_document_bytes(),
+            ))
+            .unwrap();
         let artwork_edit = wait_for_document_completion(&scheduler);
         assert!(artwork_edit.result().is_some(), "{:?}", artwork_edit.error());
         assert!(scheduler.accept_completion(&artwork_edit, history.session()).unwrap());
@@ -9945,6 +10140,34 @@ pub(crate) mod test_support {
             second.result.channels()[0].realization_identity(),
             "same bounded positive Voronoi regions keep realization identity deterministic"
         );
+    }
+
+    /// Builds a current bundled Region fixture with channel-owned response and saved calibration.
+    /// This source-paint/cache witness avoids the historical connection fixture's obsolete schema.
+    /// # Panics
+    /// Panics if the current bundled preset or canonical source-color topology fails admission.
+    fn current_source_region_session() -> DocumentSession {
+        let document = Document::new_default_document(
+            CanvasSpec {
+                width: 64.0,
+                height: 48.0,
+            },
+            SourceReference::Assigned(SourceReferenceId::new("cancellation-test-source").unwrap()),
+        )
+        .unwrap();
+        let mut history = DocumentHistory::new(DocumentSession::new(document).unwrap());
+        toniator_patterns::PresetRegistry::bundled()
+            .apply_to_document_base(&mut history, "source-weighted-dispersion-voronoi")
+            .unwrap();
+        let model = HalftoneChannelModel::SourceColorAlpha;
+        let topology = history
+            .document()
+            .canonical_channel_topology(model, ChannelTopologyTemplate::document_base())
+            .unwrap();
+        history
+            .apply(&DocumentCommand::ReplaceChannelTopology { model, topology })
+            .unwrap();
+        history.session().clone()
     }
 
     /// Builds an ordinary Voronoi session whose SourceColorAlpha channel consumes sampled region paint.
@@ -11453,7 +11676,7 @@ pub(crate) mod test_support {
     /// deep-clones the renderer-ready cache payload.
     #[test]
     fn sampled_output_realization_shares_scene_paint_payload() {
-        let session = modeled_sampled_voronoi_session();
+        let session = current_source_region_session();
         let evaluated = evaluate_cached_document(
             document_request(&session, valid_document_bytes()),
             EvaluationLimits::default(),
@@ -13275,7 +13498,7 @@ pub(crate) mod test_support {
     /// Panics if fixture construction, serialization, artifact I/O, or the asserted consumer behavior fails.
     #[test]
     fn sampled_voronoi_regions_build_source_colored_scene_and_svg() {
-        let session = modeled_sampled_voronoi_session();
+        let session = current_source_region_session();
         let evaluated = evaluate_with_limits(
             document_request(&session, valid_document_bytes()),
             EvaluationLimits::default(),
@@ -13291,9 +13514,16 @@ pub(crate) mod test_support {
             .as_ref()
             .expect("sampled Region output carries per-region paint");
         assert_eq!(paints.len(), regions.regions().len());
-        assert!(paints.iter().all(|paint| paint.alpha > 0.0));
+        assert!(paints.iter().all(|paint| paint.alpha == 1.0));
+        assert!(
+            evaluated
+                .raster()
+                .pixels()
+                .chunks_exact(4)
+                .all(|pixel| pixel[3] == 0 || pixel[3] == 255)
+        );
         let svg = write_svg(evaluated.scene()).expect("SVG serialization");
-        assert!(svg.contains(&format!("channel-{}-region-", layer.channel_id().0)));
+        assert!(svg.contains(&format!("channel-{}-output-0-region-", layer.channel_id().0)));
         assert!(svg.contains("fill-rule=\"nonzero\""));
         assert!(
             evaluated

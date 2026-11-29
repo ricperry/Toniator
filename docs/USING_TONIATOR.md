@@ -102,8 +102,43 @@ keep their independent CPU rendering policies. See the
 
 Choose **RGB**, **CMYK**, or **Source color + alpha** under **Model**. RGB uses
 colored light on black; CMYK uses overlapping process paints on white. Source
-color + alpha samples the image's own color and transparency for supported
-marks/regions; guide-path output requires solid channel paint.
+color + alpha uses the image's own colors for solid marks/regions, with source
+transparency controlling their footprint and channel Opacity fading the completed
+plate once; guide-path output requires solid channel paint.
+
+With **CMYK** selected, **Black generation** appears below **Model**. It
+applies to the whole document, including when you edit an individual channel.
+
+- **Neutral tones** keeps black in gray and near-gray colors and tapers it out
+  smoothly as color saturation increases.
+- **Colored shadows** also generates black in colored dark areas. Set **Black
+  in colored shadows (%)** to 0% to match Neutral tones. The default of 100%
+  gives colored shadows the full amount of black available in each pixel.
+
+Neutral gray and exact black retain their existing separation at every amount.
+The neutral taper uses relative saturation in linear RGB, from 0% through 15%.
+Cyan, magenta and yellow rebalance as black changes, preserving the same ideal
+linear-light color. The amount is disabled but retained in Neutral tones.
+The setting supports Undo/Redo, saves with the project and Document Presets,
+and remains stored when switching Models. A current-format project without
+this field opens with Colored shadows at 100%.
+
+To keep SVG process plates separate, use pure cyan (`#00FFFF`), magenta
+(`#FF00FF`), yellow (`#FFFF00`), black (`#000000`) or white (`#FFFFFF`) for
+path fills and strokes. A gradient can vary the opacity of a single ink.
+Use **Multiply** where inks should overprint. For example, overlapping cyan,
+magenta and yellow can look dark while the Black plate stays empty. With
+normal blending, the top paint knocks out the inks below according to its
+opacity. White contributes no ink. In supported SVGs, Toniator preserves the
+authored plates wherever the visible paints identify the ink. It applies the
+selected RGB separation to pixels that contain other colors. Both operations
+use the SVG decoder's eight-bit precision. The whole SVG uses RGB separation
+if it contains images, text, clips, masks, filters, patterns, unsupported
+blend modes, or paint or geometry the decoder cannot preserve.
+
+Raster artwork uses RGB separation. The TIFF importer currently converts CMYK
+to RGB before this setting takes effect. Toniator models ideal process inks.
+A physical press match requires a separate color-managed proof.
 
 **All** edits shared settings; individual R/G/B or C/M/Y/K channels can use
 different Patterns, rotations, offsets, responses, and paints. Each channel's
@@ -300,6 +335,13 @@ Preview, PNG and SVG share the result.
 
 ### Connection controls
 
+In **Clustered connections**, **Scatter variation** places the points. **Line
+variation** chooses which neighboring points to connect. Choose **All** to give
+compatible channels the same line seed, or choose a color to rewire that
+channel alone. Channels with identical sites and connection settings produce
+the same graph for the same line seed. Several links can remain in place across
+variations when the points have few eligible neighbors.
+
 Nearest, random and spanning-tree connections expose these controls; Random Walk
 and mazes do not use this selection policy.
 
@@ -385,21 +427,40 @@ PNG streams ordinary exports in bounded row bands; dense geometry can still use
 substantial memory. **Cancel export** preserves an existing destination before
 publication. Export uses the artwork captured when the operation starts.
 
-The renderer keeps unique editable geometry IDs and applies each color Model's
-composition. **Source color + alpha** SVG exports now blend translucent overlaps
-in linear light: bounded copies of a shared pointwise transfer and one final
-inverse retain each mark's actual
-source fill, opacity, geometry and painter order. Moving a mark or changing its
-fill in Inkscape updates the result without rebuilding a spatial index. Fully
-opaque exports bypass these filters and retain their existing precision and speed.
+The renderer keeps unique editable geometry IDs and each Model's composition.
+The **Opacity** slider applies once to the completed channel for every Model,
+before RGB adds channels or CMYK combines their transmittance. Overlapping
+opaque marks at 50% channel Opacity remain at 50% alpha. Authored paint alpha
+stays independent: two overlapping 50%-alpha paints resolve to 75% locally,
+then 37.5% at 50% channel Opacity; one such paint becomes 25%. The slider
+preserves geometry, response curves, paint alpha, and other channels.
+RGB/CMYK retain their AA controls. SVG retains editable local paint inside
+one opacity parent for each channel, before combining channels.
 
-SVG viewers can quantize filter intermediates to eight bits. The verified dark
-swatches and real artwork have small remaining dark-color and edge differences;
-choose **PNG** for Toniator's native pixel colors and alpha. Dense translucent
-SVGs still require external-viewer filter work. Bounded identical decoder
-copies reduce Inkscape reference overhead without changing pixels or editability;
-PNG avoids that work. Making an initially opaque-only SVG translucent after
-export requires adding the transfer or re-exporting the transparency from Toniator.
+**Source color + alpha** paints solid marks in sampled source RGB. Source
+transparency controls their footprint. Original fill rules and painter order
+choose one source color at each hard pixel center, including touching shapes,
+real overlaps, and holes. At **100% channel Opacity**, ordinary transparent PNG
+and Accurate preview use only alpha 0 or 255. The PNG Antialiasing control shows
+**Off** for this model; the artist's RGB/CMYK AA selection is retained when
+switching models. No garment-preparation checkbox is required for solid ink.
+
+The ordinary **Opacity** slider applies once to the completed source-colored
+channel. At 96% covered alpha is 245; at 50% it is 128, including overlapping
+marks. Source RGB, geometry, mark count, response curves and other settings stay
+unchanged. Zero makes the channel invisible. Visibility, saved project values,
+CLI opacity and animation remain ordinary authored settings.
+
+Source-colored SVG keeps the original editable shapes, source fills, IDs and
+painter order. Each positive fill is opaque; one parent channel-opacity group
+fades the complete plate. Move a mark or recolor its fill in Inkscape without
+rebuilding filters or a spatial index. A source-only `crispEdges` hint requests
+hard edges, but third-party SVG viewers may antialias them. **Toniator PNG** is
+the defined print-pixel output. Inkscape's explicit hard PNG export option is
+`--export-png-antialias=0`. RGB/CMYK retain their existing channel compositor and
+AA controls. Explicit black/white PNG backing is applied after channel opacity;
+Automatic remains transparent for Source color + alpha.
+
 This guidance is also available in **Main Menu → Help → Help**.
 **Main Menu → Help → About Toniator** shows the app version, GPL license text,
 credits and clickable GitHub source link. A precision refusal leaves an existing destination intact. See the
@@ -411,7 +472,8 @@ PNG **Print preparation → Prepare for garment printing** is off by default.
 Enable it to set maximum physical width/height in mm or inches and DPI. One
 aspect-preserving pixel size is calculated for the complete canvas; PNG density
 metadata follows it. Preparation makes alpha ≥128 opaque and lower alpha
-transparent. Correction thresholds are whole pixels (0–256); isolated-mark
+transparent after the selected channel opacity; leave preparation off to retain
+intentionally fractional global opacity. Correction thresholds are whole pixels (0–256); isolated-mark
 removal cannot exceed minimum feature width. Optional corrections remove isolated marks, thicken narrow features,
 or fill/grow narrow gaps; zero disables each correction.
 
@@ -424,7 +486,7 @@ not change the project or ordinary exports. Preparation does not certify print
 safety. See the [garment preparation documentation](GARMENT_PRINT_PREPARATION_PLAN.md)
 for process-specific limits and the separate headless advisory preflight.
 
-See the [transparent portrait and matched preparation zooms](examples/print-animation/README.md#alpha-and-garment-print-preparation)
+See the [archival 0.4.5 portrait and matched preparation zooms](examples/print-animation/README.md#alpha-and-garment-print-preparation)
 for a 200 mm / 254 DPI worked example, original RGBA outputs, and exact checks.
 These thresholds are illustrative and depend on artwork and printing process.
 

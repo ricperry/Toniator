@@ -1,9 +1,12 @@
 //! Output-pixel area coverage for canonical AA-on geometry and opaque same-paint unions.
 
 use super::*;
+#[path = "area_coverage_depth.rs"]
+mod coverage_depth;
 #[path = "area_union_partition.rs"]
 mod union_partition;
 use crate::GeometryOutputPart;
+pub(super) use coverage_depth::{svg_circle_levels, svg_levels};
 use i_overlay::{
     core::checked::{CheckedOverlayControl, CheckedOverlayError, CheckedSplitRegion},
     core::{
@@ -21,7 +24,6 @@ type AreaContour = Vec<AreaPoint>;
 type AreaShape = Vec<AreaContour>;
 type AreaShapes = Vec<AreaShape>;
 const AREA_BOOLEAN_SCALE: f64 = 1.0e12;
-const CURVE_PIXEL_TOLERANCE: f64 = 1.0 / 64.0;
 const MIN_CIRCLE_SIDES: usize = 40;
 // Less than one millionth of one output pixel across an entire layer.
 const MAX_OMITTED_PIXEL_AREA: f64 = 1.0e-6;
@@ -38,7 +40,7 @@ struct RawAreaPrimitive {
 
 /// Tracks conservative absolute fill error below representable output-pixel geometry.
 #[derive(Default)]
-struct AreaOmissionBudget(
+pub(super) struct AreaOmissionBudget(
     AreaSum,
     f64,
     Option<AreaFailureKind>,
@@ -589,7 +591,8 @@ fn area_contour(
                 ];
                 let extent = control_polygon_extent(p);
                 // An absolute one-pixel rule alone can flatten a tiny positive cap to a line.
-                let tolerance = CURVE_PIXEL_TOLERANCE
+                let tolerance = work
+                    .area_curve_tolerance
                     .min(extent / 64.0)
                     .max(f64::MIN_POSITIVE);
                 let checkpoint = points.len();
@@ -652,7 +655,7 @@ fn area_circle(
         return Ok((None, 4.0 * rx * ry));
     }
     let largest = rx.max(ry);
-    let ratio = CURVE_PIXEL_TOLERANCE / (2.0 * largest);
+    let ratio = work.area_curve_tolerance / (2.0 * largest);
     if ratio == 0.0 {
         return Err(area_error(
             "raster.area.circle",
@@ -1431,6 +1434,9 @@ fn checked_overlay_error(error: CheckedOverlayError) -> RenderError {
             "raster.area.precision",
             "Boolean output cleanup has no split certificate",
         ),
+        CheckedOverlayError::Allocation => {
+            area_error("raster.allocation", "coverage depth allocation failed")
+        }
         CheckedOverlayError::CertificateOverflow => area_error(
             "raster.area.precision",
             "Boolean split certificate exceeds checked integer bounds",
@@ -1682,7 +1688,9 @@ fn normalize_owned_and_union_with_partition(
     let mut positive = Vec::new();
     let mut combined = None;
     let mut partition = match (partition_step, clip.or(visible)) {
-        (Some(step), Some(scope)) if scope[2] > scope[0] && scope[3] > scope[1] => Some(union_partition::PartitionedUnion::new(rect, scope, step, work)?),
+        (Some(step), Some(scope)) if scope[2] > scope[0] && scope[3] > scope[1] => Some(
+            union_partition::PartitionedUnion::new(rect, scope, step, work)?,
+        ),
         _ => None,
     };
     for primitive in raw_slice
@@ -2110,7 +2118,7 @@ fn paint_ordered_primitive(
     })
 }
 
-/// Paints a maximal contiguous same-color opaque output run exactly once after geometric union.
+/// Paints a contiguous uniform-ink run after opaque union or translucent coverage-depth integration.
 ///
 /// # Errors
 /// Returns cancellation, precision, allocation, or area diagnostics before exposing a final raster.
@@ -2129,13 +2137,28 @@ fn paint_opaque_run(
     work: &mut RasterWork<'_>,
     omissions: &mut AreaOmissionBudget,
 ) -> Result<(), RenderError> {
+    if layer.color.alpha > 0.0 && layer.color.alpha < 1.0 && !outputs.is_empty() {
+        let (levels, units) =
+            coverage_depth::prepare(outputs, width, height, transform, clip, work, omissions)?;
+        let mut prepared = PreparedAreaLayer {
+            paints: Vec::new(),
+            sampled: None,
+            opacity: 1.0,
+        };
+        prepared.push_depths(levels, &layer.color, 1.0)?;
+        prepared.paint_band(pixels, width, height, 0, height, work)?;
+        for _ in 0..units {
+            work.primitive();
+        }
+        return Ok(());
+    }
     let (unioned, units) =
         prepare_opaque_run(outputs, width, height, transform, clip, work, omissions)?;
     paint_prepared_opaque_run(pixels, &unioned, units, layer, width, height, work)
 }
 
-/// Integrates one prepared opaque union and reports its original logical units only after success.
-/// Geometry, shared request work and pixel composition retain the same complete-target authority.
+/// Integrates one solid union at authored paint alpha before reporting logical progress.
+/// Channel opacity belongs to the completed layer; translucent paint retains geometric multiplicity.
 /// # Errors
 /// Returns area-integration allocation, numeric, resource or cancellation diagnostics; partial
 /// private pixels are discarded by the caller's existing single complete-stroke retry boundary.
@@ -2204,9 +2227,11 @@ fn prepare_opaque_run(
     Ok((unioned, units))
 }
 
-/// Retains normalized global AA geometry in its original paint order for row-band integration.
+/// Retains normalized local paint in order and applies channel opacity once after band integration.
 pub(super) struct PreparedAreaLayer {
     paints: Vec<PreparedAreaPaint>,
+    sampled: Option<streaming_png::PreparedSampledLayer>,
+    opacity: f64,
 }
 
 /// Associates one normalized primitive or opaque union with its original channel paint.
@@ -2214,6 +2239,60 @@ struct PreparedAreaPaint {
     shapes: AreaShapes,
     color: ColorValue,
     opacity: f64,
+    /// Nested geometric footprints beyond depth one for uniform channel-owned ink.
+    extra_depths: Vec<AreaShapes>,
+}
+
+impl PreparedAreaPaint {
+    /// Adds nested geometric coverage with its analytic source-over depth weight, then paints once.
+    /// The temporary field covers only the requested band/crop; geometry remains global.
+    /// # Errors
+    /// Returns cancellation, fallible allocation or the unchanged area-integration diagnostic.
+    fn paint_region(
+        &self,
+        pixels: &mut Vec<PremultipliedLinearPixel>,
+        width: u32,
+        height: u32,
+        region: PixelRegion,
+        work: &mut RasterWork<'_>,
+    ) -> Result<(), RenderError> {
+        if self.extra_depths.is_empty() {
+            return for_each_area_pixel_in_region(
+                &self.shapes,
+                width,
+                height,
+                region,
+                work,
+                |index, coverage| pixels.paint_shape(index, coverage, &self.color, self.opacity),
+            );
+        }
+        let mut alpha = reserve_raster_buffer(pixels.len())?;
+        alpha.resize(pixels.len(), 0.0_f64);
+        let mut weight = self.color.alpha * self.opacity;
+        for shapes in std::iter::once(&self.shapes).chain(&self.extra_depths) {
+            work.check()?;
+            for_each_area_pixel_in_region(
+                shapes,
+                width,
+                height,
+                region,
+                work,
+                |index, coverage| alpha[index] += coverage * weight,
+            )?;
+            weight *= 1.0 - self.color.alpha * self.opacity;
+        }
+        let mut opaque_color = self.color.clone();
+        opaque_color.alpha = 1.0;
+        for (index, coverage) in alpha.into_iter().enumerate() {
+            if index & 1023 == 0 {
+                work.check()?;
+            }
+            if coverage > 0.0 {
+                pixels.paint_shape(index, coverage.min(1.0), &opaque_color, 1.0);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl PreparedAreaLayer {
@@ -2235,48 +2314,68 @@ impl PreparedAreaLayer {
                 shapes,
                 color: color.clone(),
                 opacity,
+                extra_depths: Vec::new(),
             });
+        }
+        Ok(())
+    }
+
+    /// Normalizes one contiguous uniform-ink run with depth or opaque-union semantics.
+    /// # Errors
+    /// Returns unchanged shared preparation, resource, precision, cancellation or allocation errors.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "uniform run shares complete target and request ledgers"
+    )]
+    fn append_uniform_run(
+        &mut self,
+        outputs: &[&RenderOutputLayer],
+        layer: &RenderLayer,
+        width: u32,
+        height: u32,
+        transform: CanonicalRasterTransform,
+        clip: Option<[f64; 4]>,
+        work: &mut RasterWork<'_>,
+        omissions: &mut AreaOmissionBudget,
+    ) -> Result<(), RenderError> {
+        if outputs.is_empty() {
+            return Ok(());
+        }
+        if layer.color.alpha > 0.0 && layer.color.alpha < 1.0 {
+            let (levels, _) =
+                coverage_depth::prepare(outputs, width, height, transform, clip, work, omissions)?;
+            self.push_depths(levels, &layer.color, 1.0)
+        } else {
+            let (shapes, _) =
+                prepare_opaque_run(outputs, width, height, transform, clip, work, omissions)?;
+            self.push(shapes, &layer.color, 1.0)
+        }
+    }
+
+    /// Retains one uniform ink run as nested coverage levels, preserving true overlap buildup.
+    /// # Errors
+    /// Returns allocation diagnostics before publishing any prepared geometry.
+    fn push_depths(
+        &mut self,
+        mut levels: Vec<AreaShapes>,
+        color: &ColorValue,
+        opacity: f64,
+    ) -> Result<(), RenderError> {
+        if levels.is_empty() {
+            return Ok(());
+        }
+        let first = levels.remove(0);
+        self.push(first, color, opacity)?;
+        if let Some(paint) = self.paints.last_mut() {
+            paint.extra_depths = levels;
         }
         Ok(())
     }
 
     /// Reports retained vector capacity for geometry diagnostics, excluding allocator metadata.
     pub(super) fn storage_bytes(&self) -> usize {
-        self.paints
-            .capacity()
-            .saturating_mul(std::mem::size_of::<PreparedAreaPaint>())
-            .saturating_add(
-                self.paints
-                    .iter()
-                    .map(|paint| {
-                        paint
-                            .shapes
-                            .capacity()
-                            .saturating_mul(std::mem::size_of::<AreaShape>())
-                            .saturating_add(
-                                paint
-                                    .shapes
-                                    .iter()
-                                    .map(|shape| {
-                                        shape
-                                            .capacity()
-                                            .saturating_mul(std::mem::size_of::<AreaContour>())
-                                            .saturating_add(
-                                                shape
-                                                    .iter()
-                                                    .map(|contour| {
-                                                        contour.capacity().saturating_mul(
-                                                            std::mem::size_of::<AreaPoint>(),
-                                                        )
-                                                    })
-                                                    .sum::<usize>(),
-                                            )
-                                    })
-                                    .sum::<usize>(),
-                            )
-                    })
-                    .sum::<usize>(),
-            )
+        self.pilot_storage()
+            .map_or(usize::MAX, |(bytes, _, _)| bytes)
     }
 
     /// Paints one band using global row arithmetic and local pixel storage without renormalizing.
@@ -2292,19 +2391,34 @@ impl PreparedAreaLayer {
         end_row: u32,
         work: &mut RasterWork<'_>,
     ) -> Result<(), RenderError> {
+        if let Some(sampled) = &self.sampled {
+            return sampled.paint_region(
+                pixels,
+                PixelRegion {
+                    x0: 0,
+                    x1: width,
+                    y0: first_row,
+                    y1: end_row,
+                },
+                work,
+            );
+        }
         for paint in &self.paints {
             work.check()?;
-            for_each_area_pixel_in_rows(
-                &paint.shapes,
+            paint.paint_region(
+                pixels,
                 width,
                 height,
-                first_row,
-                end_row,
+                PixelRegion {
+                    x0: 0,
+                    y0: first_row,
+                    x1: width,
+                    y1: end_row,
+                },
                 work,
-                |index, coverage| pixels.paint_shape(index, coverage, &paint.color, paint.opacity),
             )?;
         }
-        Ok(())
+        apply_plate_opacity(pixels, self.opacity, work)
     }
     /// Paints a checked local crop without preparation, geometry changes or edge/Boolean charges.
     /// # Errors
@@ -2317,24 +2431,23 @@ impl PreparedAreaLayer {
         region: PixelRegion,
         work: &mut RasterWork<'_>,
     ) -> Result<(), RenderError> {
+        if let Some(sampled) = &self.sampled {
+            return sampled.paint_region(pixels, region, work);
+        }
         for paint in &self.paints {
             work.check()?;
-            for_each_area_pixel_in_region(
-                &paint.shapes,
-                width,
-                height,
-                region,
-                work,
-                |index, coverage| pixels.paint_shape(index, coverage, &paint.color, paint.opacity),
-            )?;
+            paint.paint_region(pixels, width, height, region, work)?;
         }
-        Ok(())
+        apply_plate_opacity(pixels, self.opacity, work)
     }
 
     /// Counts actual retained vector capacity and normalized cardinalities with checked arithmetic.
     /// # Errors
     /// Returns estimated-payload overflow rather than saturating an admission measurement.
     pub(super) fn pilot_storage(&self) -> Result<(usize, usize, usize), RenderError> {
+        if let Some(sampled) = &self.sampled {
+            return sampled.storage();
+        }
         let mut bytes = self
             .paints
             .capacity()
@@ -2350,7 +2463,19 @@ impl PreparedAreaLayer {
                 paint.shapes.capacity(),
                 std::mem::size_of::<AreaShape>(),
             )?;
-            for shape in &paint.shapes {
+            bytes = pilot_add_capacity(
+                bytes,
+                paint.extra_depths.capacity(),
+                std::mem::size_of::<AreaShapes>(),
+            )?;
+            for level in &paint.extra_depths {
+                bytes =
+                    pilot_add_capacity(bytes, level.capacity(), std::mem::size_of::<AreaShape>())?;
+            }
+            for shape in std::iter::once(&paint.shapes)
+                .chain(&paint.extra_depths)
+                .flatten()
+            {
                 bytes = pilot_add_capacity(
                     bytes,
                     shape.capacity(),
@@ -2384,12 +2509,19 @@ impl PreparedAreaLayer {
         region: PixelRegion,
         work: &RasterWork<'_>,
     ) -> Result<usize, RenderError> {
+        if let Some(sampled) = &self.sampled {
+            return sampled.scratch(work);
+        }
         let mut maximum = 0;
         for paint in &self.paints {
             let mut min_x = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
             let mut pieces = 0usize;
-            for contour in paint.shapes.iter().flatten() {
+            for contour in std::iter::once(&paint.shapes)
+                .chain(&paint.extra_depths)
+                .flatten()
+                .flatten()
+            {
                 for index in 0..contour.len() {
                     if index & 1023 == 0 {
                         work.check()?;
@@ -2438,6 +2570,15 @@ impl PreparedAreaLayer {
                     "global X scratch overflows",
                 ))?;
             bytes = pilot_add_capacity(bytes, sums, std::mem::size_of::<AreaSum>())?;
+            if !paint.extra_depths.is_empty() {
+                let count = (region.width() as usize)
+                    .checked_mul(region.height() as usize)
+                    .ok_or(area_error(
+                        "raster.crop.memory",
+                        "coverage scratch count overflows",
+                    ))?;
+                bytes = pilot_add_capacity(bytes, count, std::mem::size_of::<f64>())?;
+            }
             maximum = maximum.max(bytes);
         }
         Ok(maximum)
@@ -2595,10 +2736,11 @@ pub(super) fn rasterize_area_layer(
     })
 }
 
-/// Prepares a visible layer once using the same fill normalization and opaque-run authority.
+/// Prepares one visible layer with opaque unions, uniform-ink depth fields and ordered sampled paint.
 ///
 /// The complete target determines circle tessellation and all Boolean adapters. Each layer retains
 /// one omission budget across its entire original traversal; bands never participate in preparation.
+/// A certified disjoint same-ink mark partition measures combined coverage before channel opacity.
 ///
 /// # Errors
 /// Returns cancellation, shared edge/Boolean/precision limits, or fallible allocation failures.
@@ -2611,23 +2753,51 @@ fn prepare_area_layer_once(
     work: &mut RasterWork<'_>,
     omissions: &mut AreaOmissionBudget,
 ) -> Result<PreparedAreaLayer, RenderError> {
-    let mut prepared = PreparedAreaLayer { paints: Vec::new() };
+    if work.antialiasing == RasterAntialiasing::Off {
+        return Ok(PreparedAreaLayer {
+            paints: Vec::new(),
+            sampled: Some(streaming_png::PreparedSampledLayer::new(
+                layer, width, height, transform, clip, work,
+            )?),
+            opacity: 1.0,
+        });
+    }
+    let mut prepared = PreparedAreaLayer {
+        paints: Vec::new(),
+        sampled: None,
+        opacity: layer.opacity,
+    };
     if !layer.visible {
+        return Ok(prepared);
+    }
+    // A disjoint same-ink partition has one coverage field even at fractional channel opacity.
+    // Only the producer declares that invariant; sampled/translucent source paint stays ordered.
+    if layer.has_disjoint_solid_partition() {
+        let (shapes, _) = prepare_opaque_run(
+            &[&layer.outputs[0]],
+            width,
+            height,
+            transform,
+            clip,
+            work,
+            omissions,
+        )?;
+        prepared.push(shapes, &layer.color, 1.0)?;
         return Ok(prepared);
     }
     let mut pending = Vec::new();
     for output in &layer.outputs {
         work.check()?;
-        if output.primitive_paints().is_none() && layer.color.alpha == 1.0 && layer.opacity == 1.0 {
+        if output.primitive_paints().is_none() {
             pending.try_reserve(1).map_err(|_| {
                 area_error("raster.allocation", "opaque output-run allocation failed")
             })?;
             pending.push(output);
             continue;
         }
-        let (shapes, _) =
-            prepare_opaque_run(&pending, width, height, transform, clip, work, omissions)?;
-        prepared.push(shapes, &layer.color, 1.0)?;
+        prepared.append_uniform_run(
+            &pending, layer, width, height, transform, clip, work, omissions,
+        )?;
         pending.clear();
         for_each_area_primitive(
             output.geometry(),
@@ -2645,21 +2815,21 @@ fn prepare_area_layer_once(
                 prepared.push(
                     shapes,
                     output_primitive_paint(layer, Some(output), index),
-                    layer.opacity,
+                    1.0,
                 )
             },
         )?;
     }
-    let (shapes, _) =
-        prepare_opaque_run(&pending, width, height, transform, clip, work, omissions)?;
-    prepared.push(shapes, &layer.color, 1.0)?;
+    prepared.append_uniform_run(
+        &pending, layer, width, height, transform, clip, work, omissions,
+    )?;
     Ok(prepared)
 }
 
-/// Rasterizes one layer, deferring its pixel buffer until opaque whole-layer preparation finishes.
-/// Only visible, uniformly opaque layers without primitive paints use this lifetime change; all
-/// other layers retain the ordered preallocated path. One caller-owned retry/work/omission ledger
-/// governs both paths, with unchanged geometry, adapter, certificates and paint arithmetic.
+/// Rasterizes one layer, deferring its pixel buffer until eligible whole-layer preparation finishes.
+/// Uniformly opaque layers and certified disjoint same-ink partitions prepare one union; other
+/// uniform translucent runs retain analytic coverage-depth fields and sampled colors retain order.
+/// One caller-owned retry/work/omission ledger governs geometry, adapter and certificates.
 /// # Errors
 /// Returns the existing raster diagnostics. Eligible geometry/cancellation errors can precede a
 /// pixel-allocation failure; failed preparation work is consumed and never refunded.
@@ -2682,21 +2852,46 @@ fn rasterize_area_layer_once(
             background_pixel(RasterBackground::Transparent),
         )?;
         paint_prepared_opaque_run(&mut pixels, &unioned, units, layer, width, height, work)?;
+        apply_plate_opacity(&mut pixels, layer.opacity, work)?;
+        return Ok(pixels);
+    }
+    if layer.visible
+        && layer.color.alpha < 1.0
+        && layer
+            .outputs
+            .iter()
+            .all(|output| output.primitive_paints().is_none())
+    {
+        let prepared =
+            prepare_area_layer_once(layer, width, height, transform, clip, work, omissions)?;
+        let mut pixels = allocate_linear_pixels(
+            width,
+            height,
+            background_pixel(RasterBackground::Transparent),
+        )?;
+        prepared.paint_band(&mut pixels, width, height, 0, height, work)?;
+        for output in &layer.outputs {
+            for _ in 0..output.geometry.primitive_count() {
+                work.primitive();
+            }
+        }
         return Ok(pixels);
     }
     rasterize_area_layer_preallocated(layer, width, height, transform, clip, work, omissions)
 }
 
-/// Collects references only when every output belongs to one visible uniformly opaque layer.
+/// Collects references for a visible opaque-paint layer independently of channel opacity.
 /// Cancellation is polled during eligibility and reference collection; neither pass consumes
-/// geometry/Boolean work or logical progress. Empty output lists remain eligible transparent layers.
+/// Boolean work or logical progress. Fractional paint uses separate depth preparation; channel
+/// opacity does not affect local opaque-union admission.
+/// Empty opaque outputs remain eligible transparent layers.
 /// # Errors
 /// Returns cancellation or reference-allocation failure before geometry or pixels are prepared.
 fn whole_opaque_layer_outputs<'a>(
     layer: &'a RenderLayer,
     work: &RasterWork<'_>,
 ) -> Result<Option<Vec<&'a RenderOutputLayer>>, RenderError> {
-    if !layer.visible || layer.color.alpha != 1.0 || layer.opacity != 1.0 {
+    if !layer.visible || layer.color.alpha != 1.0 {
         return Ok(None);
     }
     for output in &layer.outputs {
@@ -2742,8 +2937,7 @@ fn rasterize_area_layer_preallocated(
     }
     let mut pending: Vec<&RenderOutputLayer> = Vec::new();
     for output in &layer.outputs {
-        let eligible =
-            output.primitive_paints().is_none() && layer.color.alpha == 1.0 && layer.opacity == 1.0;
+        let eligible = output.primitive_paints().is_none();
         if eligible {
             pending.try_reserve(1).map_err(|_| {
                 area_error("raster.allocation", "opaque output-run allocation failed")
@@ -2777,7 +2971,7 @@ fn rasterize_area_layer_preallocated(
                     height,
                     clip,
                     color,
-                    layer.opacity,
+                    1.0,
                     work,
                     omissions,
                 )
@@ -2809,6 +3003,7 @@ fn rasterize_area_layer_preallocated(
         work,
         omissions,
     )?;
+    apply_plate_opacity(&mut pixels, layer.opacity, work)?;
     Ok(pixels)
 }
 
@@ -3032,7 +3227,8 @@ mod allocation_lifetime_tests {
         assert_parity(&layer, CanonicalRasterTransform::native(), None);
     }
 
-    /// Keeps invisible, translucent and independently painted outputs on the existing ordered path.
+    /// Keeps invisible, translucent-paint and independently painted outputs on the ordered path.
+    /// Fractional channel opacity remains eligible for the opaque local union.
     /// # Panics
     /// Panics if a fallback becomes eligible or changes pixels/work/progress.
     #[test]
@@ -3058,6 +3254,7 @@ mod allocation_lifetime_tests {
                 )
                 .unwrap()
                 .is_none()
+                    == (kind != 1)
             );
             assert_parity(
                 &layer,
@@ -6108,7 +6305,11 @@ mod retained_empty_tests {
             RasterAntialiasing::On,
             &|| false,
         );
-        let mut prepared = PreparedAreaLayer { paints: Vec::new() };
+        let mut prepared = PreparedAreaLayer {
+            paints: Vec::new(),
+            sampled: None,
+            opacity: 1.0,
+        };
         for bound in [8e-7, 4e-7] {
             let raw = [RawAreaPrimitive {
                 shape: Vec::new(),

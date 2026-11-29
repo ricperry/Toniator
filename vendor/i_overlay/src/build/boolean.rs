@@ -78,8 +78,9 @@ where
         }
     }
 
+    /// Connects the currently selected links into the ordinary extraction graph without resplitting.
     #[inline]
-    fn boolean_graph(
+    pub(super) fn boolean_graph(
         &mut self,
         options: IntOverlayOptions<I::WideUInt>,
         solver: &Solver,
@@ -155,7 +156,7 @@ impl FillStrategy<ShapeCountBoolean> for NegativeStrategy {
 
 struct SubjectFilter;
 struct ClipFilter;
-struct IntersectFilter;
+pub(super) struct IntersectFilter;
 struct UnionFilter;
 struct DifferenceFilter;
 struct InverseDifferenceFilter;

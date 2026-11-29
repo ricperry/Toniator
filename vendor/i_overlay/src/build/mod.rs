@@ -1,4 +1,5 @@
 pub(crate) mod boolean;
+pub(crate) mod depth;
 pub(crate) mod builder;
 mod graph;
 pub(crate) mod string;

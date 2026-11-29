@@ -1,4 +1,3 @@
-
 //! One accepted frame's persistent full-zoom preview pixels and retained roots. GTK is never owned here.
 mod quality;
 pub use quality::*;
@@ -398,7 +397,7 @@ impl Completion {
             k.provenance = e.key.provenance;
             e.key == k
                 && self.key.provenance.backend == Backend::CpuArea
-                && self.key.provenance.algorithm == Algorithm::AccurateAreaV1
+                && self.key.provenance.algorithm == Algorithm::AccurateChannelPlateV3
         }) else {
             return false;
         };
@@ -1555,7 +1554,7 @@ impl PreviewCache {
             old.provenance = e.key.provenance;
             e.key == old
                 && result.key.provenance.backend == Backend::CpuArea
-                && result.key.provenance.algorithm == Algorithm::AccurateAreaV1
+                && result.key.provenance.algorithm == Algorithm::AccurateChannelPlateV3
         }) else {
             return;
         };

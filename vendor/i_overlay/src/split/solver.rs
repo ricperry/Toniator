@@ -177,6 +177,8 @@ where
     }
 
     /// Applies every sorted mark with a sequential directed-edge triangle certificate.
+    /// Applies grouped split marks while certifying each mutation with its current merged count.
+    /// Checked controls may weight count-field changes; ordinary controls preserve upstream behavior.
     pub(super) fn apply<C: WindingCount, D: OverlayEdgeData<C>>(
         &mut self,
         segments: &mut Vec<Segment<C, I, D>>,
@@ -242,7 +244,7 @@ where
 
             if start + 1 == i {
                 // single split
-                if !control.certify(x_seg.a, m0.point, x_seg.b) {
+                if !control.certify_count(x_seg.a, m0.point, x_seg.b, count) {
                     return;
                 }
                 let (d0, d1) = data.split(
@@ -272,7 +274,7 @@ where
             }
 
             let m0 = sub_marks[0];
-            if !control.certify(x_seg.a, m0.point, x_seg.b) {
+            if !control.certify_count(x_seg.a, m0.point, x_seg.b, count) {
                 return;
             }
             let (d0, mut rest_data) = data.split(
@@ -288,7 +290,7 @@ where
             let mut p0 = m0.point;
 
             for mi in sub_marks.iter().skip(1) {
-                if !control.certify(p0, mi.point, x_seg.b) {
+                if !control.certify_count(p0, mi.point, x_seg.b, count) {
                     return;
                 }
                 let (di, next_data) = rest_data.split(

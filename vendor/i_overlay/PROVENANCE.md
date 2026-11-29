@@ -117,3 +117,36 @@ Local disposable checked-overlay storage, 2026-11-28:
   and spatial certificates, adapter readback and all error rules remain unchanged.
   Focused parity tests cover coordinate bits, work/poll/attempt/round counts,
   cancellation/work refusal, three-attempt nonconvergence and existing refinement.
+
+Local shared positive-winding coverage depths, 2026-11-29:
+
+- `core/checked_depth.rs` and `build/depth.rs` provide an opt-in depth operation
+  for normalized positive subject footprints under a positive clip. It runs one
+  checked split arrangement and one winding sweep. All occupied threshold graphs
+  reuse the same split edges and exact adjacent subject/clip counts; thresholds
+  never resplit the same intersections or introduce artificial enclosing edges.
+- `build/sweep.rs` exposes adjacent windings through a default handler hook; all
+  ordinary handlers retain their existing fill behavior. `segm/winding.rs` and
+  its implementations expose absolute current merged multiplicities to the
+  checked split hook. Ordinary Boolean certificates remain unweighted.
+- For maximum depth M, a directed split mutation of subject/clip counts (s,c)
+  charges its exact swept doubled-triangle area times `abs(s) + M * abs(c)`.
+  The sum of differences of positive threshold indicators equals the difference
+  of integer winding clamped to 0..M; changing the clip indicator affects at
+  most M thresholds. Triangle inequality therefore bounds the SUM of absolute
+  threshold fill errors by this single certificate. Normalization/incurred debt
+  stays independently cumulative. Weighted bucket areas sum to the weighted
+  scalar; spatial proof never divides the allowance between tiles or levels.
+- New explicit segment, count and level storage uses fallible reservation.
+  Split attempts, threshold scans and extracted points share the existing
+  request work/cancellation control. The float wrapper preserves the original
+  adapter and polls between synchronous per-level readbacks. In-phase upstream
+  sweep, graph extraction/allocation and one-level readback gaps remain.
+- Toniator uses this operation only for uniform-ink coverage depths. Its normal
+  path retains the existing grid and numerical limits; alpha does not weight
+  or bypass geometric certification. The former bounded per-threshold exact
+  fourfold final-grid retry remains available only on its existing typed
+  exceptional whole-layer retry, with unchanged representability/origin guards.
+- Focused tests cover weighted coincident crossings, clip crossings, holes,
+  unrelated high depth, count bounds, weighted overflow, cancellation/work
+  refusal, spatial support sums and the unchanged absolute layer allowance.

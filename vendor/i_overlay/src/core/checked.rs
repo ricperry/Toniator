@@ -12,7 +12,8 @@ use i_float::int::{number::int::IntNumber, point::IntPoint};
 use i_shape::int::shape::IntShapes;
 
 /// One bounded group of exact split triangles; its box encloses every triangle vertex.
-/// Group boxes may overlap, but each triangle contributes its absolute area exactly once.
+/// Group boxes may overlap, but each mutation contributes its absolute, optionally winding-weighted
+/// triangle area exactly once.
 #[derive(Clone, Debug, Default)]
 pub struct CheckedSplitRegion {
     pub bounds: [i64; 4],
@@ -113,6 +114,8 @@ pub enum CheckedOverlayError {
     CertificateOverflow,
     /// The caller requested float cleanup which this integer certificate does not cover.
     UncertifiedCleanup,
+    /// Optional checked depth storage could not be reserved.
+    Allocation,
 }
 
 /// Successful geometry and its accepted-attempt absolute doubled-area certificate.
@@ -137,6 +140,8 @@ pub struct CheckedOverlayControl<'a> {
     total_rounds: usize,
     poll_at: usize,
     spatial: Option<SpatialCertificate>,
+    /// Only the shared depth arrangement weights mutations by their winding multiplicity.
+    depth_limit: Option<u32>,
 }
 
 impl<'a> CheckedOverlayControl<'a> {
@@ -154,6 +159,7 @@ impl<'a> CheckedOverlayControl<'a> {
             total_rounds: 0,
             poll_at: 0,
             spatial: None,
+            depth_limit: None,
         }
     }
 
@@ -229,6 +235,20 @@ impl<'a> CheckedOverlayControl<'a> {
         }
     }
 
+    /// Polls cancellation at a synchronous public readback boundary without refunding work.
+    /// # Errors
+    /// Returns the existing checked failure or records cancellation before geometry publication.
+    pub fn check_cancelled(&mut self) -> Result<(), CheckedOverlayError> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        if (self.cancelled)() {
+            self.fail(CheckedOverlayError::Cancelled);
+            return Err(CheckedOverlayError::Cancelled);
+        }
+        Ok(())
+    }
+
     /// Starts one precision attempt while retaining all request work already charged.
     fn begin_attempt(&mut self) {
         self.attempts += 1;
@@ -247,6 +267,18 @@ impl<'a> CheckedOverlayControl<'a> {
     /// # Errors
     /// Stores certificate overflow or work/cancellation failure without publishing geometry.
     fn triangle(&mut self, a: IntPoint<i64>, p: IntPoint<i64>, b: IntPoint<i64>) -> bool {
+        self.weighted_triangle(a, p, b, 1)
+    }
+
+    /// Charges the exact triangle times a nonnegative winding bound, checking every integer operation.
+    /// Spatial buckets retain the same weighted sum; overflow rejects the entire unpublished attempt.
+    fn weighted_triangle(
+        &mut self,
+        a: IntPoint<i64>,
+        p: IntPoint<i64>,
+        b: IntPoint<i64>,
+        weight: u128,
+    ) -> bool {
         if !self.charge_work(2) {
             return false;
         }
@@ -261,7 +293,8 @@ impl<'a> CheckedOverlayControl<'a> {
                     .and_then(|second| first.checked_sub(second))
             })
             .and_then(i128::checked_abs)
-            .and_then(|value| u128::try_from(value).ok());
+            .and_then(|value| u128::try_from(value).ok())
+            .and_then(|value| value.checked_mul(weight));
         if let Some(total) = area.and_then(|value| self.doubled_area.checked_add(value)) {
             self.doubled_area = total;
             if let Some(spatial) = &mut self.spatial {
@@ -288,6 +321,16 @@ pub(crate) trait SplitControl<I: IntNumber> {
     }
     fn certify(&mut self, _a: IntPoint<I>, _p: IntPoint<I>, _b: IntPoint<I>) -> bool {
         true
+    }
+    /// Preserves ordinary certificates while allowing opt-in merged winding multiplicity.
+    fn certify_count<C: crate::segm::winding::WindingCount>(
+        &mut self,
+        a: IntPoint<I>,
+        p: IntPoint<I>,
+        b: IntPoint<I>,
+        _count: C,
+    ) -> bool {
+        self.certify(a, p, b)
     }
     /// Reserves an n times (ceil(log2(n)) plus one) synchronous sort-work allowance.
     fn sort(&mut self, len: usize) -> bool {
@@ -334,7 +377,30 @@ impl SplitControl<i64> for CheckedOverlayControl<'_> {
     fn certify(&mut self, a: IntPoint<i64>, p: IntPoint<i64>, b: IntPoint<i64>) -> bool {
         self.triangle(a, p, b)
     }
+    /// Bounds the sum of all threshold changes by subject multiplicity plus M times clip multiplicity.
+    fn certify_count<C: crate::segm::winding::WindingCount>(
+        &mut self,
+        a: IntPoint<i64>,
+        p: IntPoint<i64>,
+        b: IntPoint<i64>,
+        count: C,
+    ) -> bool {
+        let Some(maximum) = self.depth_limit else {
+            return self.triangle(a, p, b);
+        };
+        let (subject, clip) = count.certificate_magnitudes();
+        let Some(weight) = u128::from(maximum)
+            .checked_mul(u128::from(clip))
+            .and_then(|value| value.checked_add(u128::from(subject)))
+        else {
+            return self.fail(CheckedOverlayError::CertificateOverflow);
+        };
+        self.weighted_triangle(a, p, b, weight)
+    }
 }
+
+#[path = "checked_depth.rs"]
+mod depth;
 
 impl Overlay<i64> {
     /// Lifts original integer segments exactly by two binary fraction bits before checked splitting.

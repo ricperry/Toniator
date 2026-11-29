@@ -1369,6 +1369,124 @@ fn connection_realization_identity_tracks_program_contract_and_seed() {
     );
 }
 
+/// Checks actual Clustered endpoint pairs across line seeds while retaining all family sites.
+/// This bounded fixture uses the saved project's clustered process and three-neighbor links;
+/// identity changes alone do not establish that a connection seed changes topology.
+/// # Panics
+/// Panics if replay, family positions, or the selected-pair variation contract regresses.
+#[test]
+fn clustered_line_variation_changes_pairs_without_moving_sites() {
+    let mut definition = random();
+    for mechanism in &mut definition.mechanisms {
+        if let PatternMechanism::RandomSiteProcess {
+            character,
+            seed,
+            nominal_spacing,
+            ..
+        } = mechanism
+        {
+            *character = RandomSiteCharacter::Clustered {
+                cluster_density: 1.0,
+                cluster_spread: 16.0,
+                cluster_strength: 0.5,
+            };
+            *seed = 43;
+            *nominal_spacing = Some(10.24);
+        }
+    }
+    let program = |seed| ConnectionProgram::RandomLinks {
+        adjacency: ConnectionAdjacencyIntent {
+            maximum_degree: 3,
+            maximum_distance: 48.0,
+        },
+        minimum_degree: 0,
+        seed,
+    };
+    let first = connections(&definition, &program(43)).expect("clustered baseline evaluates");
+    for seed in [
+        0,
+        1,
+        2,
+        99,
+        2_404_537_595,
+        2_608_056_517,
+        1_136_503_601,
+        u32::MAX,
+    ] {
+        let changed = connections(&definition, &program(seed)).expect("alternate links evaluate");
+        assert_eq!(first.family.site_set(), changed.family.site_set());
+        assert_eq!(first.graph, changed.graph);
+        assert_ne!(
+            first.paths.selected_edges, changed.paths.selected_edges,
+            "seed {seed} changes connected pairs"
+        );
+        assert_eq!(
+            changed,
+            connections(&definition, &program(seed)).expect("same seed replays")
+        );
+    }
+}
+
+/// Freezes the logical site slots created by canonical reference materialization.
+/// Every eligible catalog family follows the ordinary empty-document recipe boundary, including
+/// extra guide dimensions and authored resources; display metadata never selects the namespace.
+/// # Panics
+/// Panics if canonical allocation changes or a reference family's site product loses its slot.
+#[test]
+fn connection_reference_materialization_retains_family_local_product_slots() {
+    use toniator_domain::{Document, DocumentCommand, SourceReference};
+    let registry = toniator_patterns::PresetRegistry::bundled();
+    let mut witnessed = BTreeSet::new();
+    for record in registry.entries() {
+        let document = Document::new_default_document(
+            CanvasSpec {
+                width: 1024.0,
+                height: 1024.0,
+            },
+            SourceReference::Unassigned,
+        )
+        .expect("canonical reference starts empty");
+        let (document, _) = document
+            .apply_command(&DocumentCommand::ReplaceDocumentPatternDefinitionRecipe {
+                base: document.pattern_settings().clone(),
+                base_definition: document.pattern_definition_bundles()[0].definition.clone(),
+                recipe: record.recipe.clone(),
+            })
+            .expect("reference recipe materializes through ordinary authority");
+        let definition = &document
+            .pattern_definition_bundles()
+            .iter()
+            .find(|bundle| bundle.definition.id == document.pattern_settings().definition_id)
+            .expect("materialized reference definition")
+            .definition;
+        let plan = toniator_patterns::resolve_document_pattern_pipeline(&document, definition)
+            .expect("reference resources and family resolve");
+        if plan.family.product == StructuralProductCapability::ParametricPaths {
+            continue;
+        }
+        let expected = if plan.family.product == StructuralProductCapability::RandomSites {
+            6
+        } else {
+            4
+        };
+        assert_eq!(
+            plan.family.provenance.mechanism_ids.last(),
+            Some(&PatternMechanismId(expected)),
+            "{} preserves its reference-local site product",
+            record.metadata.id
+        );
+        witnessed.insert(format!("{:?}", plan.family.product));
+    }
+    assert_eq!(
+        witnessed,
+        BTreeSet::from([
+            "RandomSites".to_owned(),
+            "GuideIntersections".to_owned(),
+            "AlongGuideSites".to_owned(),
+        ])
+    );
+}
+
 /// Fails connection profile, outline, and cancellation work atomically at the public realizer.
 #[test]
 fn connection_realizer_limits_and_cancellation_return_stable_errors() {

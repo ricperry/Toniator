@@ -241,7 +241,7 @@ fn fast_cache_atomic_whole_region_permission_and_namespace() {
             id: id.id
         }
     );
-    view.key.provenance.algorithm = Algorithm::AccurateAreaV1;
+    view.key.provenance.algorithm = Algorithm::AccurateChannelPlateV3;
     assert!(!view.is_current());
 }
 /// Proves post-toggle upload/paint cannot publish and worker charges survive until actual ACK.

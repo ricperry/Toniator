@@ -105,7 +105,7 @@ h.render_document(cairo.Context(s),r);s.write_to_png(sys.argv[2])
 }
 
 /// Compares fully covered/interior samples without freezing viewer antialiasing at vector edges.
-/// Eight-bit associated filter intermediates bound the qualified color precision, not geometry.
+/// Original opaque source paint and whole-channel opacity retain ordinary viewer quantization.
 /// # Panics
 /// Panics if independent RGB/alpha exceed the explicit scene-wide precision limits.
 fn compare(
@@ -158,8 +158,8 @@ fn compare(
     }
 }
 
-/// Proves linear overlap, dark swatches, opaque bypass and live move/recolor semantics.
-/// Bounded shared transfer copies keep output size linear and do not bake geometry, source color or spatial indices.
+/// Proves solid source color, whole-channel opacity and live original move/recolor semantics.
+/// Opaque original marks stay editable without transfer filters, proxy geometry or baked fragments.
 /// # Panics
 /// Panics if export, independent render, current native authority or an edit proof fails.
 #[test]
@@ -174,7 +174,7 @@ fn editable_source_color_linear_composition() {
     ];
     let svg = write_svg(&scene(&primaries, 64)).unwrap();
     assert!(!svg.contains("feImage"));
-    assert_eq!(svg.matches("<filter ").count(), 2);
+    assert_eq!(svg.matches("<filter ").count(), 0);
     fs::write(root.join("primaries.svg"), svg).unwrap();
     independent(&root, &root.join("primaries.svg"));
     compare(&root, "primaries", &primaries, 64, 5, 3.0);
@@ -203,36 +203,8 @@ fn editable_source_color_linear_composition() {
     fs::write(root.join("swatches.svg"), &svg).unwrap();
     independent(&root, &root.join("swatches.svg"));
     compare(&root, "swatches", &marks, 512, 20, 5.0);
-    // Exercise more than one decoder and compare every pixel with a single-decoder control.
-    // Both files keep the same live geometry and paint; only identical definition references vary.
-    let repeated = marks
-        .iter()
-        .chain(marks.iter())
-        .copied()
-        .collect::<Vec<_>>();
-    let batched = write_svg(&scene(&repeated, 512)).unwrap();
-    assert_eq!(batched.matches("<filter ").count(), 3);
-    assert!(batched.contains("url(#source-alpha-decode-1)"));
-    assert!(!batched.contains("<filter href"));
-    let single = batched.replace("url(#source-alpha-decode-1)", "url(#source-alpha-decode)");
-    for (name, svg) in [("batched", batched), ("single-control", single)] {
-        fs::write(root.join(format!("{name}.svg")), svg).unwrap();
-        independent(&root, &root.join(format!("{name}.svg")));
-    }
-    for engine in ["ink", "rsvg"] {
-        let batch = image::open(root.join(format!("batched.{engine}.png")))
-            .unwrap()
-            .to_rgba8();
-        let control = image::open(root.join(format!("single-control.{engine}.png")))
-            .unwrap()
-            .to_rgba8();
-        assert_eq!(
-            batch, control,
-            "identical decoder reference redistribution changes {engine} pixels"
-        );
-    }
-    // Edit the actual exported element. Its attached filter follows arbitrary motion and its
-    // source fill remains editor-facing sRGB; no filter/index rebuild accompanies either edit.
+    // Edit the actual original exported element. Its source fill remains editor-facing sRGB;
+    // whole-channel opacity stays on the parent and no filter/index rebuild follows either edit.
     for (name, edit) in [("moved", "move"), ("recolored", "color")] {
         let result=Command::new("python3").arg("-c").arg(r#"
 import sys,xml.etree.ElementTree as E

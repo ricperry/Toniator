@@ -11,6 +11,7 @@ use crate::core::solver::Solver;
 use crate::float::graph::FloatOverlayGraph;
 use crate::float::hierarchy::FloatFlatShapeHierarchy;
 use crate::i_shape::source::float::resource::ShapeResource;
+use alloc::vec::Vec;
 use core::marker::PhantomData;
 use i_float::adapter::FloatPointAdapter;
 use i_float::float::compatible::FloatPointCompatible;
@@ -864,6 +865,34 @@ impl<P: FloatPointCompatible> FloatOverlay<P, i64> {
             })
             .collect();
         Ok(Some((shapes, result.doubled_area)))
+    }
+
+    /// Converts all positive subject-depth thresholds from one checked integer arrangement.
+    /// Cleanup stays disabled and every level uses the unchanged common adapter readback.
+    /// # Errors
+    /// Returns checked depth, allocation, cancellation or uncertified-cleanup failures.
+    pub fn into_overlay_checked_depths(
+        self,
+        maximum_depth: usize,
+        control: &mut crate::core::checked::CheckedOverlayControl<'_>,
+    ) -> Result<(Vec<Shapes<P>>, u128), crate::core::checked::CheckedOverlayError> {
+        if self.clean_result {
+            return Err(crate::core::checked::CheckedOverlayError::UncertifiedCleanup);
+        }
+        let Self {
+            overlay, adapter, ..
+        } = self;
+        let (levels, area) = overlay.into_overlay_checked_depths(maximum_depth, control)?;
+        let mut converted = Vec::new();
+        converted
+            .try_reserve_exact(levels.len())
+            .map_err(|_| crate::core::checked::CheckedOverlayError::Allocation)?;
+        for shapes in levels {
+            control.check_cancelled()?;
+            converted.push(shapes.to_float(&adapter));
+        }
+        control.check_cancelled()?;
+        Ok((converted, area))
     }
 
     /// Consumes a disposable overlay through the same bounded checked integer algorithm.

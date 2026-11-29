@@ -17,8 +17,8 @@ pub enum Backend {
 /// Versioned consumer algorithm; changing it cannot reuse an earlier pixel/failure namespace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Algorithm {
-    AccurateAreaV1,
-    RefinedHybridCircleV1,
+    AccurateChannelPlateV3,
+    HybridChannelPlateV2,
 }
 /// Explicit presentation identity independent of document revision, source or canonical scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,7 +43,7 @@ impl Provenance {
             requested,
             effective: Quality::Accurate,
             backend: Backend::CpuArea,
-            algorithm: Algorithm::AccurateAreaV1,
+            algorithm: Algorithm::AccurateChannelPlateV3,
             epoch,
             device_epoch,
         }
@@ -54,7 +54,7 @@ impl Provenance {
             requested: Quality::Fast,
             effective: Quality::Fast,
             backend: Backend::HybridGpu,
-            algorithm: Algorithm::RefinedHybridCircleV1,
+            algorithm: Algorithm::HybridChannelPlateV2,
             epoch,
             device_epoch,
         }

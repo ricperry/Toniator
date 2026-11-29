@@ -25,6 +25,8 @@ pub use calibration::{
     SavedCalibration, UniformCalibration,
 };
 mod color_authoring;
+mod cmyk_black_generation;
+pub use cmyk_black_generation::{CmykBlackGeneration, CmykBlackGenerationMode};
 mod pattern_batches;
 pub use pattern_batches::PatternRecipeEdit;
 mod print_intent;
@@ -4991,6 +4993,7 @@ pub struct Document {
     canvas: CanvasSpec,
     source: SourceReference,
     print_preparation: PrintPreparationSettings,
+    cmyk_black_generation: CmykBlackGeneration,
     pattern_definition_bundles: Vec<PatternDefinitionBundle>,
     channel_configuration: ChannelConfiguration,
     authored_structures: Vec<AuthoredStructure>,
@@ -5032,6 +5035,7 @@ pub struct DocumentConfiguration {
     temporal_end_overrides: Vec<TemporalEndOverride>,
     saved_calibrations: Vec<AttachedCalibration>,
     baseline_saved_calibration: Option<SavedCalibration>,
+    cmyk_black_generation: CmykBlackGeneration,
 }
 
 /// Private, unpublishable source-free Preset import awaiting raw-to-coverage conversion.
@@ -5101,6 +5105,9 @@ impl PendingRawPresetImport {
 }
 
 impl DocumentConfiguration {
+    /// Returns document-wide RGB-only CMYK separation intent, including inactive stored settings.
+    pub fn cmyk_black_generation(&self) -> CmykBlackGeneration { self.cmyk_black_generation }
+
     /// Captures the reusable authored authorities from one validated document.
     ///
     /// The snapshot preserves exact IDs, sharing relationships, channel order,
@@ -5111,6 +5118,7 @@ impl DocumentConfiguration {
         Self {
             pattern_definition_bundles: document.pattern_definition_bundles.clone(),
             channel_configuration: document.channel_configuration.clone(),
+            cmyk_black_generation: document.cmyk_black_generation,
             authored_structures: document.authored_structures.clone(),
             pattern_settings: document.pattern_settings.clone(),
             response_settings: document.response_settings.clone(),
@@ -5136,6 +5144,7 @@ impl DocumentConfiguration {
             canvas: destination.canvas.clone(),
             source: destination.source.clone(),
             print_preparation: destination.print_preparation.clone(),
+            cmyk_black_generation: self.cmyk_black_generation,
             pattern_definition_bundles: self.pattern_definition_bundles.clone(),
             channel_configuration: self.channel_configuration.clone(),
             authored_structures: self.authored_structures.clone(),
@@ -5223,6 +5232,19 @@ impl DocumentConfiguration {
 }
 
 impl Document {
+    /// Returns document-wide RGB-only CMYK separation intent, including inactive stored settings.
+    pub fn cmyk_black_generation(&self) -> CmykBlackGeneration { self.cmyk_black_generation }
+
+    /// Installs validated persisted black generation without creating a runtime history edit.
+    /// # Errors
+    /// Rejects invalid numeric intent before publishing a document.
+    pub fn with_cmyk_black_generation(mut self, settings: CmykBlackGeneration) -> Result<Self,ValidationError> {
+        settings.validate()?;
+        self.cmyk_black_generation=settings;
+        self.validate()?;
+        Ok(self)
+    }
+
     /// Builds the accepted default document directly, without a
     /// command transition.  Frontends use this for new and direct-source
     /// workspaces so their `DocumentSession`/`DocumentHistory` begins at
@@ -5345,6 +5367,7 @@ impl Document {
             canvas,
             source,
             print_preparation: PrintPreparationSettings::default(),
+            cmyk_black_generation: CmykBlackGeneration::default(),
             pattern_definition_bundles,
             channel_configuration: ChannelConfiguration::Legacy(channels),
             authored_structures: Vec::new(),
@@ -5386,6 +5409,7 @@ impl Document {
             canvas,
             source,
             print_preparation: PrintPreparationSettings::default(),
+            cmyk_black_generation: CmykBlackGeneration::default(),
             pattern_definition_bundles,
             channel_configuration: ChannelConfiguration::Topology { model, topology },
             authored_structures: Vec::new(),
@@ -5423,6 +5447,7 @@ impl Document {
             canvas,
             source,
             print_preparation: PrintPreparationSettings::default(),
+            cmyk_black_generation: CmykBlackGeneration::default(),
             pattern_definition_bundles,
             channel_configuration: ChannelConfiguration::Legacy(channels),
             authored_structures,
@@ -5462,6 +5487,7 @@ impl Document {
             canvas,
             source,
             print_preparation: PrintPreparationSettings::default(),
+            cmyk_black_generation: CmykBlackGeneration::default(),
             pattern_definition_bundles,
             channel_configuration: ChannelConfiguration::Topology { model, topology },
             authored_structures,
@@ -11804,6 +11830,7 @@ impl Document {
         validate_positive_finite(self.canvas.width, "canvas.width")?;
         validate_positive_finite(self.canvas.height, "canvas.height")?;
         self.print_preparation.validate()?;
+        self.cmyk_black_generation.validate()?;
         self.appearance_baseline.validate()?;
         self.response_settings.validate()?;
         validate_authored_structures(&self.authored_structures)?;
@@ -25417,6 +25444,8 @@ pub enum PatternDefinitionEdit {
 /// evaluator.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocumentCommand {
+    /// Replaces document-wide source separation against an exact stale base through history.
+    SetCmykBlackGeneration { base: CmykBlackGeneration, settings: CmykBlackGeneration },
     /// Replaces project-only print intent against an exact stale base through reversible history.
     SetPrintPreparation {
         base: PrintPreparationSettings,
@@ -25681,6 +25710,7 @@ pub struct PropertyCommandFieldProjection {
 /// omitted from descriptor/command completeness checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NonFieldCommandOperation {
+    SourceInterpretation,
     PrintPreparation,
     EffectivePatternAuthority,
     MoveOutputLayer,
@@ -26105,6 +26135,7 @@ impl DocumentCommand {
             ])
         };
         match self {
+            Command::SetCmykBlackGeneration { .. } => DocumentCommandFieldClassification::NonField(NonFieldCommandOperation::SourceInterpretation),
             Command::SetPrintPreparation { .. } => DocumentCommandFieldClassification::NonField(
                 NonFieldCommandOperation::PrintPreparation,
             ),
@@ -26406,6 +26437,7 @@ impl DocumentCommand {
         matches!(
             self,
             Self::SetPrintPreparation { .. }
+                | Self::SetCmykBlackGeneration { .. }
                 | Self::SetAllResponseSettings { .. }
                 | Self::SetAllResponseField { .. }
                 | Self::SetDocumentPatternSettings { .. }
@@ -26459,6 +26491,7 @@ impl DocumentCommand {
             | Self::EditSelectedChannelPatternDefinition { channel_id, .. }
             | Self::EditSelectedChannelPatternDefinitionBundle { channel_id, .. } => *channel_id,
             Self::SetPrintPreparation { .. }
+            | Self::SetCmykBlackGeneration { .. }
             | Self::SetAllResponseSettings { .. }
             | Self::SetAllResponseField { .. }
             | Self::SetSourceReference { .. }
@@ -26489,6 +26522,7 @@ impl DocumentCommand {
         if !matches!(
             self,
             Self::SetPrintPreparation { .. }
+                | Self::SetCmykBlackGeneration { .. }
                 | Self::SetAllResponseSettings { .. }
                 | Self::SetAllResponseField { .. }
                 | Self::SetSourceReference { .. }
@@ -26519,6 +26553,10 @@ impl DocumentCommand {
         }
 
         match self {
+            Self::SetCmykBlackGeneration { base, settings } => {
+                if &document.cmyk_black_generation != base { return Err(ValidationError::new("cmyk.black_generation.base","black generation base is stale")); }
+                settings.validate()
+            }
             Self::SetPrintPreparation { base, settings } => {
                 if &document.print_preparation != base {
                     return Err(ValidationError::new(
@@ -27184,6 +27222,7 @@ impl DocumentCommand {
     /// partial candidate; authoritative session/history code installs the completed clone atomically.
     fn apply_to_valid_document(&self, document: &mut Document) {
         match self {
+            Self::SetCmykBlackGeneration { settings, .. } => { document.cmyk_black_generation = *settings; return; }
             Self::SetPrintPreparation { settings, .. } => {
                 document.print_preparation = settings.clone();
                 return;
@@ -27899,6 +27938,7 @@ impl DocumentCommand {
                 property_field_contract(projection.field).invalidation
             }
             DocumentCommandFieldClassification::NonField(operation) => match operation {
+                NonFieldCommandOperation::SourceInterpretation => InvalidationLevel::Source,
                 NonFieldCommandOperation::PrintPreparation => {
                     unreachable!("print preparation has no render invalidation")
                 }
@@ -27980,7 +28020,7 @@ impl DocumentCommand {
                 }
                 Self::EditSharedPatternDefinition { .. }
                 | Self::ReplaceSharedPatternDefinitionRecipe { .. } => Vec::new(),
-                Self::SetSourceReference { .. } => after.channel_ids(),
+                Self::SetSourceReference { .. } | Self::SetCmykBlackGeneration { .. } => after.channel_ids(),
                 Self::ReplaceChannelTopology { topology, .. } => {
                     affected_topology_channels(before.channel_ids(), topology)
                 }
@@ -29304,7 +29344,7 @@ fn squash_result(before: &Document, after: &Document) -> DraftSquashResult {
             (before.bundle(definition.id) != after.bundle(definition.id)).then_some(definition.id)
         })
         .collect::<HashSet<_>>();
-    let source_changed = before.source != after.source;
+    let source_changed = before.source != after.source || before.cmyk_black_generation != after.cmyk_black_generation;
     let mut level = if source_changed {
         Some(InvalidationLevel::Source)
     } else {

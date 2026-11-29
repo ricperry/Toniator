@@ -6,7 +6,7 @@ use std::{
     error::Error,
     fmt,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -16,13 +16,14 @@ use rayon::prelude::*;
 use resvg::{tiny_skia, usvg};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use toniator_domain::CanvasSpec;
+use toniator_domain::{CanvasSpec, CmykBlackGeneration};
 pub use toniator_domain::{
     SourceComponent, SourceMapping, SourceMappingComponent, SourcePlacement, SourceTone,
 };
 use toniator_geometry::{CurvePath, CurveSegment, Point2};
 
 pub mod media;
+mod svg_process_inks;
 
 pub use media::{
     AnimatedImageFormat, AnimatedImageSource, FrameIdentity, FrameSource, ImageSequenceEntry,
@@ -35,8 +36,7 @@ const MAX_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
 /// Versioned identity for the decoder behavior that participates in derived
 /// cache keys. Bump it whenever decoding can yield different source pixels for
 /// the same bytes and format hint.
-pub const DECODER_CONTRACT_ID: &str =
-    "toniator-sampling-decoder-v3-still-image-linear-source-fields";
+pub const DECODER_CONTRACT_ID: &str = "toniator-sampling-decoder-v4-authored-svg-process-inks";
 
 /// The supported single-still source formats at the sampling boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -173,7 +173,7 @@ pub struct SourceIdentity {
     pub width: u32,
     pub height: u32,
     pub content_hash: String,
-    /// Hash of the decoded sampling pixels, including SVG font resolution.
+    /// Hash of decoded sampling pixels, including SVG font resolution and authored process planes.
     pub decoded_pixel_hash: String,
     pub svg_text: Option<SvgTextDiagnostic>,
 }
@@ -182,7 +182,12 @@ pub struct SourceIdentity {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceField {
     identity: SourceIdentity,
-    pixels: Vec<SourcePixel>,
+    pixels: Arc<Vec<SourcePixel>>,
+    black_generation: CmykBlackGeneration,
+    unconfigured_sampling_hash: Option<String>,
+    /// Associated authored C/M/Y/K coverage; absent sources retain normalized RGB separation.
+    process_inks: Option<Arc<Vec<[u8; 4]>>>,
+    process_ink_certainty: Option<Arc<Vec<bool>>>,
 }
 
 /// Interpolates one validated scalar field without changing map-axis or mul_add ordering.
@@ -247,14 +252,47 @@ impl PreparedMappingResponse<'_> {
             )
         } else {
             self.source
-                .sample_stretch_with(point, self.canvas, |pixel| {
-                    mapped_response(pixel, self.mapping)
-                })
+                .sample_mapped_stretch(point, self.canvas, self.mapping)
         }
     }
 }
 
 impl SourceField {
+    /// Attaches validated document separation intent while sharing immutable decoded arrays.
+    ///
+    /// Source RGBA and exact authored process coverage remain unchanged. Sampling identity binds
+    /// nondefault policy so artwork weighting and realization cannot reuse a different separation.
+    /// # Errors
+    /// Rejects nonfinite or out-of-range settings without publishing a changed field.
+    pub fn with_cmyk_black_generation(
+        mut self,
+        settings: CmykBlackGeneration,
+    ) -> Result<Self, SamplingError> {
+        settings
+            .validate()
+            .map_err(|error| SamplingError::new(error.path(), error.message()))?;
+        if self.black_generation == settings {
+            return Ok(self);
+        }
+        let base = self
+            .unconfigured_sampling_hash
+            .take()
+            .unwrap_or_else(|| self.identity.decoded_pixel_hash.clone());
+        self.identity.decoded_pixel_hash = base.clone();
+        if settings != CmykBlackGeneration::default() {
+            let mut hash = Sha256::new();
+            hash.update(b"rgb-black-generation-v1");
+            hash.update(base.as_bytes());
+            let (mode, amount) = settings.cache_key();
+            hash.update([mode]);
+            hash.update(amount.to_le_bytes());
+            self.identity.decoded_pixel_hash = format!("sha256:{:x}", hash.finalize());
+            self.unconfigured_sampling_hash = Some(base);
+        }
+        self.black_generation = settings;
+        Ok(self)
+    }
+
     /// Prepares exact mapped scalars inside an optional caller-owned byte budget.
     ///
     /// Over-budget sources and failed reservations retain direct sampling at full source quality.
@@ -288,7 +326,7 @@ impl SourceField {
                             "evaluation was cancelled",
                         ));
                     }
-                    plane.push(mapped_response(pixel, mapping));
+                    plane.push(self.mapped_pixel_response(index, pixel, mapping));
                 }
                 values = Some(plane);
             }
@@ -348,7 +386,11 @@ impl SourceField {
                 decoded_pixel_hash,
                 svg_text: None,
             },
-            pixels,
+            pixels: Arc::new(pixels),
+            black_generation: CmykBlackGeneration::default(),
+            unconfigured_sampling_hash: None,
+            process_inks: None,
+            process_ink_certainty: None,
         })
     }
 
@@ -417,10 +459,11 @@ impl SourceField {
         self.sample_mapping_response(point, canvas, mapping)
     }
 
-    /// Samples a complete Stage 9 mapping. Color-derived fields are converted
-    /// from straight sRGB to linear light, transformed, then associated with
-    /// source alpha exactly once before interpolation. Alpha remains an
-    /// independent transformed scalar.
+    /// Samples a complete mapping from identified SVG process coverage or normalized linear RGB.
+    /// Color-derived fields are transformed, then associated with source alpha exactly once
+    /// before interpolation. Alpha remains an independent transformed scalar.
+    /// # Errors
+    /// Returns invalid canvas, mapping, point or sampled-value diagnostics.
     pub fn sample_mapping_response(
         &self,
         point: Point2,
@@ -433,10 +476,79 @@ impl SourceField {
             return Err(SamplingError::new("sampling.point", "point must be finite"));
         }
         match mapping.placement {
-            SourcePlacement::StretchToCanvas => {
-                self.sample_stretch_with(point, canvas, |pixel| mapped_response(pixel, mapping))
+            SourcePlacement::StretchToCanvas => self.sample_mapped_stretch(point, canvas, mapping),
+        }
+    }
+
+    /// Applies authored process coverage or the existing RGB separation before mapping and alpha.
+    ///
+    /// The plane stores associated coverage, so it is unassociated only to run the ordinary
+    /// mapping transform, then associated exactly once. Other components retain raw RGBA.
+    /// # Panics
+    /// Decoder-owned pixel-aligned planes and the validated pixel index guarantee bounded access.
+    fn mapped_pixel_response(
+        &self,
+        index: usize,
+        pixel: SourcePixel,
+        mapping: SourceMapping,
+    ) -> f64 {
+        let channel = match mapping.component {
+            SourceMappingComponent::Cyan => Some(0),
+            SourceMappingComponent::Magenta => Some(1),
+            SourceMappingComponent::Yellow => Some(2),
+            SourceMappingComponent::Black => Some(3),
+            _ => None,
+        };
+        if let (Some(inks), Some(channel)) = (&self.process_inks, channel)
+            && self
+                .process_ink_certainty
+                .as_ref()
+                .is_none_or(|mask| mask[index])
+        {
+            let value = if pixel.alpha > 0.0 {
+                (f64::from(inks[index][channel]) / 255.0 / pixel.alpha).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (mapping.transform(value) * pixel.alpha).clamp(0.0, 1.0)
+        } else if self.black_generation.effective_amount() == 1.0 {
+            mapped_response(pixel, mapping)
+        } else {
+            let value = mapping_component_with_black_generation(
+                pixel,
+                mapping.component,
+                self.black_generation,
+            );
+            let transformed = mapping.transform(value);
+            if mapping.component == SourceMappingComponent::Alpha {
+                transformed
+            } else {
+                (transformed * pixel.alpha).clamp(0.0, 1.0)
             }
         }
+    }
+
+    /// Interpolates one complete decoder-owned mapped field with the shared exact arithmetic.
+    /// # Errors
+    /// Returns the established nonfinite sampled-value diagnostic.
+    /// # Panics
+    /// Validated source dimensions bound all mapped pixel indices.
+    fn sample_mapped_stretch(
+        &self,
+        point: Point2,
+        canvas: &CanvasSpec,
+        mapping: SourceMapping,
+    ) -> Result<f64, SamplingError> {
+        sample_stretch_scalar(
+            point,
+            canvas,
+            self.identity.width,
+            self.identity.height,
+            |x, y| {
+                let index = y as usize * self.identity.width as usize + x as usize;
+                self.mapped_pixel_response(index, self.pixels[index], mapping)
+            },
+        )
     }
 
     /// Samples edge-clamped associated linear RGB and alpha for footprint integration.
@@ -819,7 +931,11 @@ fn integrate_prepared_region_average(
                     let pixel = field
                         .pixel(x.cell, y.cell)
                         .expect("validated source pixel footprint");
-                    totals[0] += mapped_response(pixel, mapping);
+                    totals[0] += field.mapped_pixel_response(
+                        y.cell as usize * field.identity.width as usize + x.cell as usize,
+                        pixel,
+                        mapping,
+                    );
                     for (total, value) in totals[1..].iter_mut().zip(associated_linear(pixel)) {
                         *total += value;
                     }
@@ -1624,7 +1740,8 @@ pub fn reduced_preview_png(
 
 /// Reduces one decoded media frame for a private preview while retaining exact source timing.
 ///
-/// Box averaging uses the existing still-preview resampler. Only bounded proxy storage is added;
+/// Box averaging retains associated authored process coverage alongside the existing RGBA resampler.
+/// Only bounded proxy storage is added;
 /// native source pixels remain immutable. The identity records the reduction contract and actual
 /// resulting pixel hash, so reduced and native frames cannot alias in derived caches.
 ///
@@ -1649,12 +1766,15 @@ pub fn reduced_preview_frame(
     let width = rounded_scaled_dimension(identity.width, maximum_long_edge, edge);
     let height = rounded_scaled_dimension(identity.height, maximum_long_edge, edge);
     let rgba = bounded_preview_rgba(&frame.field, width, height, cancelled)?;
-    let field = std::sync::Arc::new(SourceField::from_straight_rgba8(width, height, rgba)?);
+    let mut reduced = SourceField::from_straight_rgba8(width, height, rgba)?;
+    svg_process_inks::reduce(&frame.field, &mut reduced, cancelled)?;
+    let field =
+        std::sync::Arc::new(reduced.with_cmyk_black_generation(frame.field.black_generation)?);
     let mut identity = frame.identity.clone();
     identity.decoded_pixel_hash = field.identity().decoded_pixel_hash.clone();
     identity
         .decoder_contract
-        .push_str(&format!(";box-preview-v1:{width}x{height}"));
+        .push_str(&format!(";box-preview-v2:{width}x{height}"));
     Ok(SourceFrame {
         field,
         identity,
@@ -1886,7 +2006,11 @@ fn decode_raster(
             decoded_pixel_hash,
             svg_text: None,
         },
-        pixels,
+        pixels: Arc::new(pixels),
+        black_generation: CmykBlackGeneration::default(),
+        unconfigured_sampling_hash: None,
+        process_inks: None,
+        process_ink_certainty: None,
     })
 }
 
@@ -1939,7 +2063,11 @@ fn decode_openexr(bytes: &[u8]) -> Result<SourceField, SamplingError> {
             decoded_pixel_hash: sha256(&canonical),
             svg_text: None,
         },
-        pixels,
+        pixels: Arc::new(pixels),
+        black_generation: CmykBlackGeneration::default(),
+        unconfigured_sampling_hash: None,
+        process_inks: None,
+        process_ink_certainty: None,
     })
 }
 
@@ -2162,7 +2290,11 @@ fn decode_png(bytes: &[u8]) -> Result<SourceField, SamplingError> {
             decoded_pixel_hash,
             svg_text: None,
         },
-        pixels,
+        pixels: Arc::new(pixels),
+        black_generation: CmykBlackGeneration::default(),
+        unconfigured_sampling_hash: None,
+        process_inks: None,
+        process_ink_certainty: None,
     })
 }
 
@@ -2262,7 +2394,12 @@ fn decode_svg_with_options(
     } else {
         false
     };
-    Ok(SourceField {
+    let (process_inks, process_ink_certainty) =
+        match svg_process_inks::decode(&tree, &pixmap, options)? {
+            Some(value) => (Some(Arc::new(value.inks)), value.certainty.map(Arc::new)),
+            None => (None, None),
+        };
+    let mut field = SourceField {
         identity: SourceIdentity {
             format: SourceFormat::Svg,
             width,
@@ -2275,8 +2412,14 @@ fn decode_svg_with_options(
                 rendered_glyph_coverage,
             }),
         },
-        pixels,
-    })
+        pixels: Arc::new(pixels),
+        black_generation: CmykBlackGeneration::default(),
+        unconfigured_sampling_hash: None,
+        process_ink_certainty,
+        process_inks,
+    };
+    svg_process_inks::bind_identity(&mut field);
+    Ok(field)
 }
 
 const SANS_SERIF_FALLBACKS: [&str; 4] = ["DejaVu Sans", "Noto Sans", "Liberation Sans", "FreeSans"];
@@ -2424,6 +2567,60 @@ pub fn mapping_component_value(pixel: SourcePixel, component: SourceMappingCompo
         SourceMappingComponent::Black => black,
         SourceMappingComponent::Alpha => pixel.alpha.clamp(0.0, 1.0),
         SourceMappingComponent::Luminance => rec709_luminance_linear(red, green, blue),
+    }
+}
+
+/// Separates RGB using the document's smooth neutral taper while preserving exact full-K output.
+///
+/// Relative linear-RGB saturation tapers neutral K with smoothstep over zero through 15%.
+/// The amount interpolates neutral K toward maximum K; rebalanced CMY reconstructs the same
+/// linear source color through fixed process transmittance. RGB/luminance/alpha stay unchanged.
+fn mapping_component_with_black_generation(
+    pixel: SourcePixel,
+    component: SourceMappingComponent,
+    settings: CmykBlackGeneration,
+) -> f64 {
+    if settings.effective_amount() == 1.0
+        || !matches!(
+            component,
+            SourceMappingComponent::Cyan
+                | SourceMappingComponent::Magenta
+                | SourceMappingComponent::Yellow
+                | SourceMappingComponent::Black
+        )
+    {
+        return mapping_component_value(pixel, component);
+    }
+    let (red, green, blue) = linear_rgb(pixel);
+    let maximum = red.max(green).max(blue);
+    let maximum_black = (1.0 - maximum).clamp(0.0, 1.0);
+    let saturation = if maximum > 0.0 {
+        (maximum - red.min(green).min(blue)) / maximum
+    } else {
+        0.0
+    };
+    let t = (saturation / 0.15).clamp(0.0, 1.0);
+    let smooth = t * t * (3.0 - 2.0 * t);
+    let neutral_black = maximum_black * (1.0 - smooth);
+    let amount = settings.effective_amount();
+    let black = neutral_black + (maximum_black - neutral_black) * amount;
+    if black == maximum_black {
+        return mapping_component_value(pixel, component);
+    }
+    if component == SourceMappingComponent::Black {
+        return black;
+    }
+    let denominator = 1.0 - black;
+    let value = match component {
+        SourceMappingComponent::Cyan => red,
+        SourceMappingComponent::Magenta => green,
+        SourceMappingComponent::Yellow => blue,
+        _ => unreachable!("CMYK component guard"),
+    };
+    if denominator == 0.0 {
+        0.0
+    } else {
+        (1.0 - value / denominator).clamp(0.0, 1.0)
     }
 }
 
@@ -2989,6 +3186,9 @@ mod tests {
         );
     }
 
+    /// Proves the raw source-component sampler retains deterministic interpolation and guards.
+    /// # Panics
+    /// Panics if finite fixture sampling changes its documented source values.
     #[test]
     fn stretch_mapping_bilinear_sampling_and_clamping_are_deterministic() {
         let field = SourceField {
@@ -3000,7 +3200,11 @@ mod tests {
                 decoded_pixel_hash: "sha256:test-pixels".to_owned(),
                 svg_text: None,
             },
-            pixels: vec![
+            process_inks: None,
+            process_ink_certainty: None,
+            black_generation: CmykBlackGeneration::default(),
+            unconfigured_sampling_hash: None,
+            pixels: Arc::new(vec![
                 SourcePixel {
                     red: 0.0,
                     green: 0.0,
@@ -3025,7 +3229,7 @@ mod tests {
                     blue: 0.0,
                     alpha: 0.0,
                 },
-            ],
+            ]),
         };
         let canvas = CanvasSpec {
             width: 10.0,
@@ -3232,6 +3436,7 @@ mod tests {
         );
     }
 
+    /// Builds an RGB-only decoded field for component-conversion tests without authored plates.
     fn synthetic_field(pixels: Vec<SourcePixel>) -> SourceField {
         SourceField {
             identity: SourceIdentity {
@@ -3242,7 +3447,11 @@ mod tests {
                 decoded_pixel_hash: "sha256:synthetic-pixels".to_owned(),
                 svg_text: None,
             },
-            pixels,
+            pixels: Arc::new(pixels),
+            black_generation: CmykBlackGeneration::default(),
+            unconfigured_sampling_hash: None,
+            process_inks: None,
+            process_ink_certainty: None,
         }
     }
 
@@ -3390,7 +3599,7 @@ mod tests {
         );
         assert_eq!(
             DECODER_CONTRACT_ID,
-            "toniator-sampling-decoder-v3-still-image-linear-source-fields"
+            "toniator-sampling-decoder-v4-authored-svg-process-inks"
         );
     }
 
@@ -4172,7 +4381,11 @@ mod tests {
                 decoded_pixel_hash: "sha256:stage20q-pixels".to_owned(),
                 svg_text: None,
             },
-            pixels,
+            pixels: Arc::new(pixels),
+            black_generation: CmykBlackGeneration::default(),
+            unconfigured_sampling_hash: None,
+            process_inks: None,
+            process_ink_certainty: None,
         }
     }
 

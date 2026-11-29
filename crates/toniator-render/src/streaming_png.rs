@@ -118,7 +118,9 @@ pub struct PngStreamSummary {
 /// The resolved finite positive target frame is checked before geometry materialization.
 /// Progress reports completed global rows after preparation and after each encoded band. The sink
 /// can contain partial PNG bytes on error; callers publish only a successful completed staging file.
-/// Optional binary alpha is local pixel preparation and never applies global artistic cleanup.
+/// Source-colored PNG output uses the same hard ink samples as full-raster export regardless
+/// of the requested AA setting. Optional binary alpha remains local pixel preparation and never
+/// applies global artistic cleanup.
 ///
 /// # Errors
 /// Returns invalid options, request-wide geometry limits/precision/allocation, cancellation, or
@@ -138,9 +140,10 @@ pub fn write_png_streaming<W: Write>(
             "band rows and optional pixel density must be positive",
         ));
     }
+    let antialiasing = output_antialiasing(scene.model, options.antialiasing);
     let mut work = RasterWork::with_progress(
         limits,
-        options.antialiasing,
+        antialiasing,
         is_cancelled,
         0,
         &ignore_raster_progress,
@@ -164,7 +167,7 @@ pub fn write_png_streaming<W: Write>(
         layers.try_reserve(1).map_err(|_| {
             RenderError::new("raster.allocation", "prepared layer allocation failed")
         })?;
-        layers.push(match options.antialiasing {
+        layers.push(match antialiasing {
             RasterAntialiasing::On => PreparedLayer::Area(area_raster::prepare_area_layer(
                 layer,
                 target.width,
@@ -172,9 +175,14 @@ pub fn write_png_streaming<W: Write>(
                 transform,
                 &mut work,
             )?),
-            RasterAntialiasing::Off => {
-                PreparedLayer::Sampled(prepare_sampled_layer(layer, target, transform, &mut work)?)
-            }
+            RasterAntialiasing::Off => PreparedLayer::Sampled(PreparedSampledLayer::new(
+                layer,
+                target.width,
+                target.height,
+                transform,
+                None,
+                &mut work,
+            )?),
         });
     }
     let band_rows = target.band_rows(options.maximum_band_rows);
@@ -245,12 +253,14 @@ pub fn write_png_streaming<W: Write>(
                         end_row,
                         &mut work,
                     )?,
-                    PreparedLayer::Sampled(layer) => paint_sampled_band(
-                        layer,
+                    PreparedLayer::Sampled(layer) => layer.paint_region(
                         &mut transient,
-                        target.width,
-                        first_row,
-                        end_row,
+                        area_raster::PixelRegion {
+                            x0: 0,
+                            x1: target.width,
+                            y0: first_row,
+                            y1: end_row,
+                        },
                         &mut work,
                     )?,
                 }
@@ -290,7 +300,7 @@ pub fn write_png_streaming<W: Write>(
 /// Keeps distinct AA-on unioned fills and the original AA-off sampled coverage paths.
 enum PreparedLayer {
     Area(area_raster::PreparedAreaLayer),
-    Sampled(Vec<SampledPaint>),
+    Sampled(PreparedSampledLayer),
 }
 
 impl PreparedLayer {
@@ -298,23 +308,7 @@ impl PreparedLayer {
     fn storage_bytes(&self) -> usize {
         match self {
             Self::Area(layer) => layer.storage_bytes(),
-            Self::Sampled(paints) => paints
-                .capacity()
-                .saturating_mul(std::mem::size_of::<SampledPaint>())
-                .saturating_add(
-                    paints
-                        .iter()
-                        .map(|paint| match &paint.shape {
-                            SampledShape::Ellipse(_) => 0,
-                            SampledShape::Polygon { edges, .. } => edges
-                                .capacity()
-                                .saturating_mul(std::mem::size_of::<(Point2, Point2)>()),
-                            SampledShape::Stroke(starts) => starts
-                                .capacity()
-                                .saturating_mul(std::mem::size_of::<OutlineRowEdgeStart>()),
-                        })
-                        .sum::<usize>(),
-                ),
+            Self::Sampled(layer) => layer.storage().map_or(usize::MAX, |value| value.0),
         }
     }
 }
@@ -325,6 +319,129 @@ struct SampledPaint {
     bounds: [u32; 4],
     color: ColorValue,
     opacity: f64,
+}
+
+/// Retains the existing hard-sampled primitives for cropped solid-ink previews.
+pub(super) struct PreparedSampledLayer {
+    paints: Vec<SampledPaint>,
+    clip: Option<[f64; 4]>,
+    opacity: f64,
+}
+
+impl PreparedSampledLayer {
+    /// Prepares original paths once on the complete target grid and reports original primitive units.
+    /// # Errors
+    /// Returns existing target, flattening, allocation, numeric or cancellation diagnostics.
+    pub(super) fn new(
+        layer: &RenderLayer,
+        width: u32,
+        height: u32,
+        transform: CanonicalRasterTransform,
+        clip: Option<[f64; 4]>,
+        work: &mut RasterWork<'_>,
+    ) -> Result<Self, RenderError> {
+        let paints = prepare_sampled_layer(
+            layer,
+            StreamingRasterTarget::new(width, height)?,
+            transform,
+            work,
+        )?;
+        if layer.visible {
+            for output in &layer.outputs {
+                for index in 0..output.geometry().primitive_count() {
+                    if index & 1023 == 0 {
+                        work.check()?;
+                    }
+                    work.primitive();
+                }
+            }
+        }
+        Ok(Self {
+            paints,
+            clip,
+            opacity: layer.opacity,
+        })
+    }
+
+    /// Resolves original center samples locally, then scales the completed channel once.
+    /// Grid phase, authored paint alpha and painter order remain independent of channel opacity.
+    /// # Errors
+    /// Returns cancellation, scratch allocation or existing point-membership diagnostics.
+    pub(super) fn paint_region(
+        &self,
+        pixels: &mut Vec<PremultipliedLinearPixel>,
+        region: area_raster::PixelRegion,
+        work: &mut RasterWork<'_>,
+    ) -> Result<(), RenderError> {
+        paint_sampled_region(&self.paints, pixels, region, self.clip, work)?;
+        apply_plate_opacity(pixels, self.opacity, work)
+    }
+
+    /// Measures retained primitive/edge capacity with checked arithmetic for shared root admission.
+    /// # Errors
+    /// Returns a memory diagnostic when capacity accounting overflows.
+    pub(super) fn storage(&self) -> Result<(usize, usize, usize), RenderError> {
+        let mut bytes = self
+            .paints
+            .capacity()
+            .checked_mul(std::mem::size_of::<SampledPaint>())
+            .ok_or(RenderError::new(
+                "raster.crop.memory",
+                "sampled capacity overflows",
+            ))?;
+        let mut edges = 0usize;
+        for paint in &self.paints {
+            let (capacity, count, size) = match &paint.shape {
+                SampledShape::Ellipse(_) => (0, 0, 0),
+                SampledShape::Polygon { edges, .. } => (
+                    edges.capacity(),
+                    edges.len(),
+                    std::mem::size_of::<(Point2, Point2)>(),
+                ),
+                SampledShape::Stroke(starts) => (
+                    starts.capacity(),
+                    starts.len(),
+                    std::mem::size_of::<OutlineRowEdgeStart>(),
+                ),
+            };
+            bytes = capacity
+                .checked_mul(size)
+                .and_then(|n| bytes.checked_add(n))
+                .ok_or(RenderError::new(
+                    "raster.crop.memory",
+                    "sampled capacity overflows",
+                ))?;
+            edges = edges.checked_add(count).ok_or(RenderError::new(
+                "raster.crop.memory",
+                "sampled edge count overflows",
+            ))?;
+        }
+        Ok((bytes, self.paints.len(), edges))
+    }
+
+    /// Bounds existing stroke scanline vectors; ellipse and polygon center tests allocate no scratch.
+    /// # Errors
+    /// Returns cancellation or checked scratch-size overflow before crop dispatch.
+    pub(super) fn scratch(&self, work: &RasterWork<'_>) -> Result<usize, RenderError> {
+        let mut maximum = 0usize;
+        for paint in &self.paints {
+            work.check()?;
+            if let SampledShape::Stroke(starts) = &paint.shape {
+                // Existing scanline vectors may grow geometrically; charge four capacities per edge
+                // plus one covered-pixel/crossing interval for the complete original X span.
+                let bytes = starts
+                    .len()
+                    .checked_mul(512)
+                    .and_then(|n| n.checked_add((paint.bounds[2] - paint.bounds[0]) as usize * 64))
+                    .ok_or(RenderError::new(
+                        "raster.crop.memory",
+                        "sampled scratch overflows",
+                    ))?;
+                maximum = maximum.max(bytes);
+            }
+        }
+        Ok(maximum)
+    }
 }
 
 /// Retains AA-off primitives and certified sampled decisions without substituting area AA.
@@ -340,7 +457,12 @@ enum SampledShape {
 /// Computes original complete-target sampled bounds with shared finite-arithmetic validation.
 /// # Errors
 /// Returns the sampled-numeric diagnostic before support is clamped or cast into pixel indices.
-fn sample_bounds(min: Point2, max: Point2, margin: f64, target: StreamingRasterTarget) -> Result<[u32; 4], RenderError> {
+fn sample_bounds(
+    min: Point2,
+    max: Point2,
+    margin: f64,
+    target: StreamingRasterTarget,
+) -> Result<[u32; 4], RenderError> {
     sampled_raster_bounds(min, max, margin, target.width, target.height)
 }
 
@@ -429,6 +551,7 @@ fn prepare_sampled_layer(
     work: &mut RasterWork<'_>,
 ) -> Result<Vec<SampledPaint>, RenderError> {
     let mut paints = Vec::new();
+    let opacity = 1.0;
     if !layer.visible {
         return Ok(paints);
     }
@@ -445,7 +568,7 @@ fn prepare_sampled_layer(
                             transform,
                             target,
                             output_primitive_paint(layer, Some(output), index),
-                            layer.opacity,
+                            opacity,
                             work,
                         )?;
                     }
@@ -454,7 +577,7 @@ fn prepare_sampled_layer(
                     for (index, mark) in marks.iter().enumerate() {
                         let color = output_primitive_paint(layer, Some(output), index);
                         match mark {
-CanonicalMark::DeferredPath(_) => {},
+                            CanonicalMark::DeferredPath(_) => {}
 
                             CanonicalMark::Circle { center, radius, .. } => prepare_ellipse(
                                 &mut paints,
@@ -463,7 +586,7 @@ CanonicalMark::DeferredPath(_) => {},
                                 transform,
                                 target,
                                 color,
-                                layer.opacity,
+                                opacity,
                                 work,
                             )?,
                             CanonicalMark::ClosedPath(path) => {
@@ -482,7 +605,7 @@ CanonicalMark::DeferredPath(_) => {},
                                     },
                                     bounds,
                                     color,
-                                    layer.opacity,
+                                    opacity,
                                     work,
                                 )?;
                             }
@@ -506,7 +629,7 @@ CanonicalMark::DeferredPath(_) => {},
                             },
                             bounds,
                             output_primitive_paint(layer, Some(output), index),
-                            layer.opacity,
+                            opacity,
                             work,
                         )?;
                     }
@@ -529,7 +652,7 @@ CanonicalMark::DeferredPath(_) => {},
                             SampledShape::Stroke(starts),
                             bounds,
                             &layer.color,
-                            layer.opacity,
+                            opacity,
                             work,
                         )?;
                     }
@@ -540,34 +663,37 @@ CanonicalMark::DeferredPath(_) => {},
     Ok(paints)
 }
 
-/// Paints captured AA-off primitives at global sample centers into local row-band storage.
-///
+/// Evaluates global center samples in a crop and preserves original painter order and true holes.
 /// # Errors
-/// Returns cancellation or existing sampling/scratch allocation diagnostics.
-fn paint_sampled_band(
+/// Returns cancellation, fallible scanline scratch or the original point-membership diagnostics.
+fn paint_sampled_region(
     paints: &[SampledPaint],
     pixels: &mut Vec<PremultipliedLinearPixel>,
-    width: u32,
-    first_row: u32,
-    end_row: u32,
+    region: area_raster::PixelRegion,
+    clip: Option<[f64; 4]>,
     work: &mut RasterWork<'_>,
 ) -> Result<(), RenderError> {
     for paint in paints {
         work.check()?;
         let [x0, y0, x1, y1] = paint.bounds;
-        let start = y0.max(first_row);
-        let end = y1.min(end_row);
+        let start = y0.max(region.y0);
+        let end = y1.min(region.y1);
+        let x0 = x0.max(region.x0);
+        let x1 = x1.min(region.x1);
         if start >= end || x0 >= x1 {
             continue;
         }
         match &paint.shape {
             SampledShape::Stroke(starts) => {
-                paint_stroke_band(starts, paint, pixels, width, first_row, start, end, work)?
+                paint_stroke_band(starts, paint, pixels, region, clip, start, end, work)?
             }
             shape => {
                 for y in start..end {
                     work.check()?;
                     for x in x0..x1 {
+                        if !sample_in_clip(x, y, clip) {
+                            continue;
+                        }
                         let coverage = match shape {
                             SampledShape::Ellipse(ellipse) => ellipse_coverage(
                                 *ellipse,
@@ -592,7 +718,8 @@ fn paint_sampled_band(
                             }
                         };
                         if coverage > 0.0 {
-                            let index = (y - first_row) as usize * width as usize + x as usize;
+                            let index = (y - region.y0) as usize * region.width() as usize
+                                + (x - region.x0) as usize;
                             if matches!(shape, SampledShape::Ellipse(_)) {
                                 pixels.paint_ellipse(index, coverage, &paint.color, paint.opacity);
                             } else {
@@ -607,6 +734,15 @@ fn paint_sampled_band(
     Ok(())
 }
 
+/// Tests the exact half-open canvas frame at one global pixel center without resampling its edge.
+fn sample_in_clip(x: u32, y: u32, clip: Option<[f64; 4]>) -> bool {
+    clip.is_none_or(|[left, top, right, bottom]| {
+        let x = f64::from(x) + 0.5;
+        let y = f64::from(y) + 0.5;
+        x >= left && x < right && y >= top && y < bottom
+    })
+}
+
 /// Reuses the original stroke scanline solver without translating or flattening band geometry.
 ///
 /// # Errors
@@ -619,8 +755,8 @@ fn paint_stroke_band(
     starts: &[OutlineRowEdgeStart],
     paint: &SampledPaint,
     pixels: &mut Vec<PremultipliedLinearPixel>,
-    width: u32,
-    first_row: u32,
+    region: area_raster::PixelRegion,
+    clip: Option<[f64; 4]>,
     start: u32,
     end: u32,
     work: &RasterWork<'_>,
@@ -651,8 +787,11 @@ fn paint_stroke_band(
             work,
         )?;
         for &(x, coverage) in &covered {
+            if x < region.x0 || x >= region.x1 || !sample_in_clip(x, y, clip) {
+                continue;
+            }
             pixels.paint_shape(
-                (y - first_row) as usize * width as usize + x as usize,
+                (y - region.y0) as usize * region.width() as usize + (x - region.x0) as usize,
                 f64::from(coverage),
                 &paint.color,
                 paint.opacity,

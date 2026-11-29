@@ -343,6 +343,15 @@ fn fast_preview_resource_bounds_cover_pinned_native_generation() {
                 ],
                 opacity,
             );
+            let canonical = if opacity < 1.0 {
+                scene(
+                    HalftoneChannelModel::Rgb,
+                    vec![circle(0, 16.25, 16.5, 8.0)],
+                    opacity,
+                )
+            } else {
+                canonical
+            };
             let plan = FastPreviewPlan::new(
                 Arc::clone(&canonical),
                 scale,
@@ -502,6 +511,13 @@ fn fast_preview_gpu_native_regions_composition_and_known_union_error() {
                         .zip(&full.surface.pixels()[p..p + 4])
                         .all(|(a, b)| a.abs_diff(*b) <= 3)
                 );
+                if background == RasterBackground::Transparent {
+                    assert_eq!(
+                        full.surface.pixels()[p + 3],
+                        (255.0 * opacity).round() as u8,
+                        "duplicate opaque circles fade once at channel opacity {opacity}"
+                    );
+                }
                 assert_eq!(full.provenance.algorithm, ALGORITHM_VERSION);
                 assert_eq!(full.provenance.root_id, crop.provenance.root_id);
                 assert!(matches!(
@@ -532,6 +548,39 @@ fn fast_preview_gpu_native_regions_composition_and_known_union_error() {
                 ));
             }
         }
+    }
+    for model in [HalftoneChannelModel::Rgb, HalftoneChannelModel::Cmyk] {
+        let single = scene(model, vec![circle(0, 16.0, 16.0, 8.0)], 0.5);
+        let mut painted = single.as_ref().clone();
+        painted.layers[0].color.alpha = 0.5;
+        let plan = FastPreviewPlan::new(
+            Arc::new(painted),
+            1.0,
+            RasterBackground::Transparent,
+            FastPreviewLimits::default(),
+            &|| false,
+        )
+        .unwrap();
+        let root = device.prepare(plan, &|| false).unwrap();
+        let gpu = device
+            .render_region(
+                &root,
+                Region {
+                    x: 15,
+                    y: 15,
+                    width: 2,
+                    height: 2,
+                },
+                &|| false,
+            )
+            .unwrap();
+        assert!(
+            gpu.surface
+                .pixels()
+                .chunks_exact(4)
+                .all(|pixel| pixel[3] == 64),
+            "independent paint and channel alpha multiply only after local paint resolves"
+        );
     }
     for model in [HalftoneChannelModel::Rgb, HalftoneChannelModel::Cmyk] {
         let first = scene(model, vec![circle(0, 16.0, 16.0, 8.0)], 1.0);
@@ -732,4 +781,28 @@ fn fast_preview_gpu_native_regions_composition_and_known_union_error() {
         ),
         Err(FastPreviewError::Device(_))
     ));
+}
+
+/// Admits whole-channel opacity while refusing unsupported fractional multi-primitive paint.
+/// A single translucent primitive keeps its supported source-over and area-coverage behavior.
+/// # Panics
+/// Panics if admission allows the unsupported independent-AA composition or rejects one primitive.
+#[test]
+fn channel_opacity_is_supported_but_fractional_multi_primitive_paint_requires_accurate() {
+    for model in [HalftoneChannelModel::Rgb, HalftoneChannelModel::Cmyk] {
+        let multiple = scene(
+            model,
+            vec![circle(0, 12.0, 16.0, 4.0), circle(1, 20.0, 16.0, 4.0)],
+            0.96,
+        );
+        assert!(validate_scene(&multiple).is_ok());
+        let mut painted = multiple.as_ref().clone();
+        painted.layers[0].color.alpha = 0.5;
+        assert!(matches!(
+            validate_scene(&painted),
+            Err(FastPreviewError::UnsupportedScene(_))
+        ));
+        let single = scene(model, vec![circle(0, 12.0, 16.0, 4.0)], 0.96);
+        assert!(validate_scene(&single).is_ok());
+    }
 }

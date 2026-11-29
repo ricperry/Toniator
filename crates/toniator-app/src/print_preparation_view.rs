@@ -154,6 +154,8 @@ pub(crate) struct Controls {
     pub(crate) close: gtk::Button,
     /// Suppresses signal callbacks while GTK receives a main-thread projection.
     pub(crate) syncing: Rc<Cell<bool>>,
+    /// Retains the artist's ordinary AA choice while source-colored solid ink fixes sampling to Off.
+    pub(crate) ordinary_antialiasing: Cell<Option<u32>>,
     /// Runtime PNG target, AA, and backing selected by the real export widgets.
     pub(crate) selection: Cell<print_preparation::OutputSelection>,
     /// Current resolved validity; retained last-valid intent never authorizes invalid entries.
@@ -291,6 +293,14 @@ impl Controls {
         antialiasing.set_model(Some(&gtk::StringList::new(&["On", "Off"])));
         antialiasing.set_selected(0);
         antialiasing.update_property(&[gtk::accessible::Property::Label("Antialiasing")]);
+        let source_ink = model == Some(toniator_domain::HalftoneChannelModel::SourceColorAlpha);
+        if source_ink {
+            antialiasing.set_selected(1);
+        }
+        antialiasing.set_sensitive(!source_ink);
+        antialiasing.set_tooltip_text(Some(if source_ink {
+            "Source color + alpha uses hard pixel-center samples. At 100% channel opacity the PNG has solid ink and clear holes; channel opacity applies globally."
+        } else { "Chooses smooth or hard PNG edges for RGB and CMYK output." }));
         let scale = options.scale();
         scale.set_model(Some(&gtk::StringList::new(&[
             "1× native",
@@ -541,10 +551,15 @@ impl Controls {
             close: template.close,
             export: template.export,
             syncing,
+            ordinary_antialiasing: Cell::new(source_ink.then_some(0)),
             selection_valid: Cell::new(false),
             selection: Cell::new(print_preparation::OutputSelection {
                 target: native,
-                antialiasing: toniator_engine::RasterAntialiasing::On,
+                antialiasing: if source_ink {
+                    toniator_engine::RasterAntialiasing::Off
+                } else {
+                    toniator_engine::RasterAntialiasing::On
+                },
                 background: print_preparation::BackgroundChoice::Automatic,
                 prepare_for_print: false,
                 pixels_per_metre: None,

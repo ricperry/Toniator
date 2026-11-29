@@ -1,7 +1,7 @@
 //! Indexed final connection selection and source-independent short-component repair.
 use super::{
     ConnectionPathDiagnostics, ConnectionPathError, ConnectionPathLimits, Work, priority,
-    priority_bucket,
+    priority_bucket, random_priority,
 };
 use crate::{
     CurveSegment, FamilySiteId, LineSegment, Point2, SiteAdjacencyEdge, SiteAdjacencyGraph,
@@ -812,6 +812,8 @@ impl PointIndex {
 }
 
 /// Selects ordinary edges, repairs short components and returns retained structural singleton slots.
+/// Random links use family-local ordinal priorities independent of mechanism ownership;
+/// all programs retain real site IDs, final degree/cycle limits and bounded rescue work.
 /// # Errors
 /// Returns atomic validation, numeric, checked-storage, work or cancellation diagnostics.
 pub(super) fn select(
@@ -847,13 +849,21 @@ pub(super) fn select(
         let b = lookup.index(edge.second)?;
         let d = (graph.nodes()[a].position.x - graph.nodes()[b].position.x)
             .hypot(graph.nodes()[a].position.y - graph.nodes()[b].position.y);
-        ranked.push((*edge, a, b, d));
+        // Nonnegative finite distance bits retain numeric order. Random links reuse the same
+        // rank slot for their once-computed FNV priority, without extra candidate storage.
+        let rank = match program {
+            ConnectionProgram::RandomLinks { seed, .. } => {
+                random_priority(*seed, &graph.nodes()[a], &graph.nodes()[b])
+            }
+            _ => d.to_bits(),
+        };
+        ranked.push((*edge, a, b, rank));
     }
     match program {
         ConnectionProgram::NearestLinks { .. } => {
             sort(
                 &mut ranked,
-                |a, b| a.3.total_cmp(&b.3).then(a.0.cmp(&b.0)),
+                |a, b| a.3.cmp(&b.3).then(a.0.cmp(&b.0)),
                 work,
             )?;
             for (edge, a, b, _) in &ranked {
@@ -869,10 +879,7 @@ pub(super) fn select(
         } => {
             sort(
                 &mut ranked,
-                |a, b| {
-                    (priority(*seed, a.0.first, a.0.second), a.0)
-                        .cmp(&(priority(*seed, b.0.first, b.0.second), b.0))
-                },
+                |a, b| (a.3, a.0).cmp(&(b.3, b.0)),
                 work,
             )?;
             let mut targets = Vec::new();
@@ -882,7 +889,7 @@ pub(super) fn select(
                 targets.push(
                     *minimum_degree as usize
                         + priority_bucket(
-                            priority(*seed, node.id, node.id),
+                            random_priority(*seed, node, node),
                             (adjacency.maximum_degree - minimum_degree + 1) as usize,
                         ),
                 );

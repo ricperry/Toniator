@@ -1397,7 +1397,10 @@ fn trails_cover_disconnected_cycles_and_branches_once_with_stable_ids() {
     assert_exact_edge_cover(&branch_paths);
 }
 
-/// Proves seeded programs retain replay identity while eventually selecting a distinct topology.
+/// Proves seeded programs replay exactly and eventually change connected endpoint pairs.
+/// Fingerprint changes alone are insufficient because the authored seed enters identity.
+/// # Panics
+/// Panics if replay differs or every alternate seed retains the same selected edges.
 #[test]
 fn seeded_programs_change_identity_and_selection_without_changing_input_graph() {
     let graph = graph_at(
@@ -1455,9 +1458,88 @@ fn seeded_programs_change_identity_and_selection_without_changing_input_graph() 
                     ConnectionPathLimits::default(),
                     &|| false,
                 )
-                .is_ok_and(|candidate| candidate.fingerprint() != first.fingerprint())
+                .is_ok_and(|candidate| candidate.selected_edges != first.selected_edges)
             }),
             "a nontrivial graph exposes a different-seed witness"
+        );
+    }
+}
+
+/// Keeps a random-link variation invariant under copy-on-edit ownership remapping.
+/// Site ordinals and coordinates remain fixed while mechanism IDs change; output identity
+/// still belongs to the actual copied sites rather than to the random selection namespace.
+/// # Panics
+/// Panics if equal authored seeds select different coordinate pairs after ownership changes.
+#[test]
+fn random_link_variation_is_independent_of_copied_mechanism_identity() {
+    let original = sites_at(&[
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (2.0, 0.0),
+        (0.0, 1.0),
+        (1.0, 1.0),
+        (2.0, 1.0),
+    ]);
+    let copied_id = PatternMechanismId(42);
+    let copied = FamilySiteSet::new(
+        "copied-sites".into(),
+        copied_id,
+        original
+            .iter()
+            .cloned()
+            .map(|mut site| {
+                site.id.mechanism_id = copied_id;
+                site
+            })
+            .collect(),
+    )
+    .expect("copied site ownership is valid");
+    let adjacency = ConnectionAdjacencyIntent {
+        maximum_degree: 3,
+        maximum_distance: 2.0,
+    };
+    for seed in [0, 1, 43, 99, u32::MAX] {
+        let pairs = [&original, &copied].map(|sites| {
+            let graph = build_site_adjacency_cancellable(
+                sites,
+                SiteAdjacencyPolicy::MutualNearest {
+                    maximum_degree: 3,
+                    maximum_distance: 2.0,
+                },
+                SiteAdjacencyLimits::default(),
+                &|| false,
+            )
+            .expect("ownership-neutral graph geometry");
+            let paths = build_connection_paths_cancellable(
+                PatternOutputLayerId(13),
+                &graph,
+                &ConnectionProgram::RandomLinks {
+                    adjacency,
+                    minimum_degree: 0,
+                    seed,
+                },
+                ConnectionPathLimits::default(),
+                &|| false,
+            )
+            .expect("seeded paths evaluate");
+            assert!(
+                paths
+                    .selected_edges
+                    .iter()
+                    .all(
+                        |edge| edge.first.mechanism_id == sites.product_mechanism_id()
+                            && edge.second.mechanism_id == sites.product_mechanism_id()
+                    )
+            );
+            paths
+                .selected_edges
+                .iter()
+                .map(|edge| (edge.first.ordinal, edge.second.ordinal))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            pairs[0], pairs[1],
+            "seed {seed} recreates coordinate pairs across copies"
         );
     }
 }
@@ -1549,6 +1631,9 @@ fn policy_cancellation_and_limits_are_stable() {
 }
 
 /// Proves random selection decomposes by selected-edge components rather than the source graph.
+/// Seed one selects two nonempty components under the canonical reference-slot FNV contract.
+/// # Panics
+/// Panics if edge coverage, component ordering or minimum-component identity is inconsistent.
 #[test]
 fn disconnected_random_selected_components_cover_every_edge_once_in_stable_order() {
     let graph = graph_at(
@@ -1572,7 +1657,7 @@ fn disconnected_random_selected_components_cover_every_edge_once_in_stable_order
                 maximum_distance: 1.1,
             },
             minimum_degree: 0,
-            seed: 0,
+            seed: 1,
         },
         ConnectionPathLimits::default(),
         &|| false,

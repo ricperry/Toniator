@@ -24,31 +24,31 @@ Click any image to inspect its full size.
 
 ## Get the app
 
-Download the **0.4.8 Linux prerelease** from
-[GitHub Releases](https://github.com/ricperry/Toniator/releases/tag/v0.4.8).
+Download the **0.4.9 Linux prerelease** from
+[GitHub Releases](https://github.com/ricperry/Toniator/releases/tag/v0.4.9).
 Choose an AppImage or Flatpak:
 
 ```bash
 # AppImage
-chmod +x Toniator-0.4.8-x86_64.AppImage
-./Toniator-0.4.8-x86_64.AppImage
+chmod +x Toniator-0.4.9-x86_64.AppImage
+./Toniator-0.4.9-x86_64.AppImage
 
 # Or Flatpak
-flatpak install --user ./Toniator-0.4.8-x86_64.flatpak
+flatpak install --user ./Toniator-0.4.9-x86_64.flatpak
 flatpak run io.github.ricperry.Toniator
 ```
 
 [Installation, upgrades, and Windows](docs/INSTALLING.md) ·
-[Build from source](docs/BUILDING.md) · [Release notes](docs/releases/v0.4.8.md)
+[Build from source](docs/BUILDING.md) · [Release notes](docs/releases/v0.4.9.md)
 
-Version 0.4.8 improves dense CPU rendering and calibration, ribbon shadow coverage,
-editable source-color SVG output, Pattern Wizard and native save workflows. About
-shows the version, GPL v3-or-later license and GitHub source. Each window starts
-in Accurate CPU mode; optional Fast preview remains approximate and falls back
-to CPU when needed. Exports retain CPU rendering. The project format remains
-schema 19, shared with 0.4.6 and 0.4.7. The gallery and editor screenshots below
-retain their **0.4.5** provenance; keep that release for their older projects or
-open their source artwork in 0.4.8 to create a current project.
+Version 0.4.9 adds CMYK Black generation controls, preserves process plates in
+supported SVG artwork, and applies channel Opacity once to the completed plate.
+It also improves Clustered connections variation and raster precision. Accurate
+CPU preview remains the default; optional Fast preview remains approximate and
+falls back to CPU when needed. Exports retain CPU rendering. The project format
+remains schema 19, shared with 0.4.6 through 0.4.8. The gallery and editor
+screenshots below retain their **0.4.5** provenance; keep that release for their
+older projects or open their source artwork in 0.4.9 to create a current project.
 See [format and Preset details](docs/USING_TONIATOR.md#046-project-and-preset-formats).
 
 <a id="make-your-first-artwork"></a>
@@ -61,7 +61,7 @@ See [format and Preset details](docs/USING_TONIATOR.md#046-project-and-preset-fo
    empty document; **Open artwork…** adds your image.
 2. Pick a **Model**: **RGB** for colored light on black, **CMYK** for overlapping
    ink colors on white, or **Source color + alpha** to paint shapes with the
-   image's own colors and transparency.
+   image's own colors, with source transparency controlling the mark footprint.
 3. Click **Change…** in **Pattern Recipe**. Select a gallery card and choose
    **Apply Pattern**, or **Customize** to explore how it is constructed.
 4. Start with **All** channels. Adjust **Feature size**: smaller values add finer
@@ -193,7 +193,9 @@ used by the vector gallery above:
 
 Use **Main Menu → Export image…**, choose PNG or SVG and a destination.
 For PNG, select background, antialiasing, and **1× native, 2×, 4×, 8×, or Custom**
-size. Export resolution is independent of preview zoom. SVG preserves editable
+size. **Source color + alpha** uses hard pixel-center samples and shows Antialiasing
+Off; RGB and CMYK retain their selectable AA setting. Export resolution is independent
+of preview zoom. SVG preserves editable
 vector geometry and a transparent background.
 
 [![Toniator PNG export options with a real 2x preview of the curved vector example](docs/examples/showcase/screenshots/png-export.png)](docs/examples/showcase/screenshots/png-export.png)
@@ -203,16 +205,41 @@ original SVG source is displayed above.*
 
 ### Alpha and DTG/DTF preparation
 
-**Source color + alpha** retains source transparency and leaves gaps between
-marks. Here the same portrait has an AI-extracted transparent cut-out as its
-source; Toniator creates the open Poisson-disk marks.
+For **RGB**, **CMYK**, and **Source color + alpha**, the channel **Opacity**
+slider fades the completed channel once before the Model combines channels.
+Two overlapping opaque marks at 50% channel Opacity still have 50% alpha.
+Paint alpha remains independent: two overlapping 50%-alpha paints resolve to
+75% local alpha, then 37.5% at 50% channel Opacity; a single paint becomes 25%.
+Geometry, response curves, and other channels stay unchanged. RGB/CMYK keep
+their ordinary antialiasing. SVG puts opacity on each editable channel parent.
+
+**Source color + alpha** paints discrete marks with the source's colors. Source
+transparency changes their footprint and leaves clear holes; positive source
+paint stays opaque. At **100% channel Opacity**, ordinary transparent PNG export
+has only alpha 0 or 255, including touching and overlapping marks. No print
+preparation checkbox is required. Accurate preview uses the same sampling rule.
+
+The **Opacity** slider applies once to the complete channel: 50% gives alpha 128
+on every covered pixel, including overlaps, while preserving straight RGB,
+geometry, response curves, and all other settings. Zero hides the channel.
+An explicitly requested white or black PNG backing fills the transparent space;
+Automatic is transparent for this model.
+
+SVG keeps the original editable, opaque shapes and applies opacity on their
+channel group. Its hard-edge hint is viewer dependent: third-party renderers may
+antialias SVG edges. Use Toniator PNG for the defined print pixels; Inkscape PNG
+export can explicitly disable AA with `--export-png-antialias=0`.
+
+The portrait files and screenshots below are **archival Toniator 0.4.5 examples**
+from before the solid-ink default. They show the earlier AA/preparation comparison
+and are not pixel references for current Source color + alpha exports.
 
 | Transparent source · 1254×1254 | Native transparent PNG · 2000×2000 |
 | --- | --- |
 | [![Transparent cut-out source for the print examples](docs/examples/print-animation/source-cutout.png)](docs/examples/print-animation/source-cutout.png) | [![Toniator source-colored portrait with genuine transparent space between marks and around the silhouette](docs/examples/print-animation/portrait-alpha.png)](docs/examples/print-animation/portrait-alpha.png) |
 
-For DTG/DTF preparation, enable **Print preparation → Prepare for garment
-printing** in PNG options. Set the physical size and DPI, then inspect alpha and
+For optional physical sizing and cleanup, enable **Print preparation → Prepare
+for garment printing** in PNG options. Set the physical size and DPI, then inspect alpha and
 optional small-mark, narrow-feature, and gap corrections at a useful zoom.
 The garment color below is **preview-only**; the exported PNG retains transparency.
 
@@ -228,7 +255,9 @@ These are native preview-region captures; click for the complete app screenshot.
 This example uses **200×200 mm at 254 DPI**, then 4 px minimum feature width,
 3 px isolated-mark removal, and 2 px gap fill. These are illustrative settings
 for this artwork; choose thresholds for your printing process. Preparation
-thresholds alpha at 128, then applies the enabled corrections.
+thresholds final alpha at 128, then applies the enabled corrections. This explicit
+step also thresholds any intentionally reduced global channel opacity; leave it
+off to retain that authored opacity.
 
 [Ordinary RGBA PNG](docs/examples/print-animation/portrait-alpha.png) ·
 [Binary alpha only](docs/examples/print-animation/portrait-binary.png) ·

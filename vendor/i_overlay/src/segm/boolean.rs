@@ -15,6 +15,11 @@ impl ShapeCountBoolean {
 }
 
 impl WindingCount for ShapeCountBoolean {
+    /// Supplies current merged edge multiplicities; ordinary Boolean certificates ignore these.
+    fn certificate_magnitudes(self) -> (u32, u32) {
+        (self.subj.unsigned_abs(), self.clip.unsigned_abs())
+    }
+
     #[inline(always)]
     fn is_not_empty(&self) -> bool {
         self.subj != 0 || self.clip != 0

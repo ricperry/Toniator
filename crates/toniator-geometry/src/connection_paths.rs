@@ -16,9 +16,9 @@ use super::{
 pub const CONNECTION_PATH_CONTRACT_ID: &str = "toniator-artistic-connections-v2";
 /// Stable identity for deterministic mutual-nearest selection without a seeded algorithm.
 pub const CONNECTION_NEAREST_SELECTION_CONTRACT_ID: &str = "toniator-stage-20m-nearest-links-v1";
-/// Stable identity for the seeded FNV random-links selection algorithm.
+/// Stable identity for ownership-independent seeded FNV random-links selection.
 pub const CONNECTION_RANDOM_SELECTION_CONTRACT_ID: &str =
-    "toniator-stage-20m-random-links-fnv1a-v1";
+    "toniator-stage-20m-random-links-reference-slots-fnv1a-v2";
 /// Stable identity for the seeded randomized-Prim spanning-tree selection algorithm.
 pub const CONNECTION_PRIM_SELECTION_CONTRACT_ID: &str = "toniator-stage-20m-randomized-prim-v1";
 /// Stable identity for selected-edge component decomposition into open trails.
@@ -736,6 +736,38 @@ fn priority(seed: u32, first: FamilySiteId, second: FamilySiteId) -> u64 {
     value
 }
 
+/// Normalizes a random-link seed key to its family's canonical reference product slot.
+/// The fixed reference document owns two starter mechanisms, followed by either the four
+/// random-process mechanisms or the two source/site mechanisms. Dimensions and authored
+/// resources allocate separate ID domains. These logical slots preserve every reference-seed
+/// graph and measured curve while copy-on-edit ownership IDs cannot affect the variation.
+/// Real site IDs remain authoritative everywhere outside this private FNV input.
+fn random_priority_site(node: &super::SiteAdjacencyNode) -> FamilySiteId {
+    let family_mechanisms = match &node.provenance {
+        super::FamilySiteProvenance::Random { .. } => 4,
+        super::FamilySiteProvenance::GuideIntersection { .. }
+        | super::FamilySiteProvenance::AlongGuide { .. }
+        | super::FamilySiteProvenance::CurveGuideIntersection { .. }
+        | super::FamilySiteProvenance::CurveAlongGuide { .. }
+        | super::FamilySiteProvenance::AlongParametricCurve { .. } => 2,
+    };
+    FamilySiteId {
+        mechanism_id: toniator_domain::PatternMechanismId(2 + family_mechanisms),
+        ordinal: node.id.ordinal,
+    }
+}
+
+/// Applies the existing FNV bytes to owner-independent logical family slots and site ordinals.
+/// This allocation-free normalization is shared by every RandomLinks entry point and leaves
+/// randomized Prim's original endpoint-ID priority unchanged.
+fn random_priority(
+    seed: u32,
+    first: &super::SiteAdjacencyNode,
+    second: &super::SiteAdjacencyNode,
+) -> u64 {
+    priority(seed, random_priority_site(first), random_priority_site(second))
+}
+
 /// Maps one full-width deterministic priority into a bounded degree bucket.
 ///
 /// Multiply-high reduction avoids both modulo bias and FNV-1a's correlated low bits. The caller
@@ -886,7 +918,32 @@ impl ConnectionHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{FamilySiteProvenance, SiteAdjacencyNode};
     use toniator_domain::PatternMechanismId;
+
+    /// Builds one finite graph node for private random-priority contract witnesses.
+    /// # Panics
+    /// Panics if the constant unit nominal basis becomes invalid.
+    fn priority_node(
+        mechanism: u64,
+        ordinal: usize,
+        provenance: FamilySiteProvenance,
+    ) -> SiteAdjacencyNode {
+        SiteAdjacencyNode {
+            id: FamilySiteId {
+                mechanism_id: PatternMechanismId(mechanism),
+                ordinal,
+            },
+            position: crate::Point2::new(ordinal as f64, 0.0),
+            nominal_cell_basis: crate::NominalCellBasis::new(
+                crate::Vector2::new(1.0, 0.0),
+                crate::Vector2::new(0.0, 1.0),
+            )
+            .expect("finite unit basis"),
+            scope: crate::SiteScope::Canvas,
+            provenance,
+        }
+    }
 
     /// Maps a representational vector-reservation failure onto the stable connection allocation path.
     #[test]
@@ -898,20 +955,118 @@ mod tests {
 
     /// Proves a zero-minimum random-link degree choice uses the full priority instead of collapsing
     /// every ordinal into the same FNV low-bit bucket.
+    /// # Panics
+    /// Panics if an inclusive degree bucket receives no deterministic random-link choices.
     #[test]
     fn random_link_degree_bucket_uses_full_priority_width() {
         let mut counts = [0_usize; 4];
         for ordinal in 0..1_000 {
-            let site = FamilySiteId {
-                mechanism_id: PatternMechanismId(9),
+            let site = priority_node(
+                9,
                 ordinal,
-            };
-            counts[priority_bucket(priority(1, site, site), counts.len())] += 1;
+                FamilySiteProvenance::Random {
+                    candidate_ordinal: ordinal,
+                    accepted_ordinal: ordinal,
+                    exclusion_neighbor_ordinal: None,
+                },
+            );
+            counts[priority_bucket(random_priority(1, &site, &site), counts.len())] += 1;
         }
         assert!(
             counts.iter().all(|count| *count > 0),
             "every authored degree bucket receives deterministic site choices: {counts:?}"
         );
+    }
+
+    /// Preserves all historical canonical-reference FNV bytes across every eligible site origin.
+    /// Seed values, endpoint order and ordinal byte boundaries retain the old graph choices;
+    /// only the owning mechanism IDs may change without changing random-link variation.
+    /// # Panics
+    /// Panics if canonical priorities drift or a copied owner changes a priority.
+    #[test]
+    fn random_priorities_preserve_reference_graph_inputs_for_all_site_origins() {
+        let guide_id = toniator_domain::GuideDimensionId(1);
+        let location = crate::StructuralPathLocationProvenance {
+            path: crate::StructuralPathInstanceId::guide_dimension(guide_id, 0, 0),
+            segment_index: 0,
+            parameter_bits: 0.0_f64.to_bits(),
+        };
+        let origins = [
+            (
+                6,
+                FamilySiteProvenance::Random {
+                    candidate_ordinal: 0,
+                    accepted_ordinal: 0,
+                    exclusion_neighbor_ordinal: None,
+                },
+            ),
+            (
+                4,
+                FamilySiteProvenance::GuideIntersection {
+                    contributors: vec![crate::GuideInstanceId::new(guide_id, 0)],
+                },
+            ),
+            (
+                4,
+                FamilySiteProvenance::AlongGuide {
+                    guide_id: crate::GuideInstanceId::new(guide_id, 0),
+                    guide_order: 0,
+                    sequence: 0,
+                    absolute_arc_position_bits: 0,
+                    local_arc_position_bits: 0,
+                },
+            ),
+            (
+                4,
+                FamilySiteProvenance::CurveGuideIntersection {
+                    contributors: vec![location],
+                },
+            ),
+            (
+                4,
+                FamilySiteProvenance::CurveAlongGuide {
+                    location,
+                    guide_order: 0,
+                    sequence: 0,
+                    absolute_arc_position_bits: 0,
+                    local_arc_position_bits: 0,
+                },
+            ),
+            (
+                4,
+                FamilySiteProvenance::AlongParametricCurve {
+                    location: crate::StructuralPathLocationProvenance {
+                        path: crate::StructuralPathInstanceId::parametric_curve(
+                            PatternMechanismId(3),
+                            0,
+                            0,
+                        ),
+                        ..location
+                    },
+                    path_order: 0,
+                    sequence: 0,
+                    absolute_arc_position_bits: 0,
+                    local_arc_position_bits: 0,
+                },
+            ),
+        ];
+        for (reference_slot, provenance) in origins {
+            for seed in [0, 1, 43, 99, u32::MAX] {
+                for ordinal in [0, 1, 255, 256, 4_096] {
+                    let a = priority_node(reference_slot, ordinal, provenance.clone());
+                    let b = priority_node(reference_slot, ordinal + 1, provenance.clone());
+                    assert_eq!(random_priority(seed, &a, &b), priority(seed, a.id, b.id));
+                    let mut copied_a = a.clone();
+                    let mut copied_b = b.clone();
+                    copied_a.id.mechanism_id = PatternMechanismId(42);
+                    copied_b.id.mechanism_id = PatternMechanismId(42);
+                    assert_eq!(
+                        random_priority(seed, &copied_b, &copied_a),
+                        priority(seed, a.id, b.id)
+                    );
+                }
+            }
+        }
     }
 
     /// Splits an oversized Euler trail only at shared endpoints so the fixed curve-path bound

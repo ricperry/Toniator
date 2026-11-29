@@ -433,11 +433,18 @@ also owns its independent strength and response curve. The completed mapped
 sample is subject to that consumer's cutoff before downstream response evaluation.
 
 RGB scalar fields are decoded sRGB converted to linear-light `R`, `G`, and
-`B`. CMYK scalar fields use deterministic profile-independent normalized
-linear-light separation:
+`B`. For RGB sources, CMYK scalar fields use deterministic profile-independent
+normalized linear-light separation controlled by one document-owned black
+generation setting. The following equations use linear channel values from
+zero to one. The default is **Colored shadows** at amount `1`.
 
 ```text
-K = 1 - max(R, G, B)
+Kmax = 1 - max(R, G, B)
+s = max(R,G,B) > 0 ? (max(R,G,B) - min(R,G,B)) / max(R,G,B) : 0
+t = clamp(s / 0.15, 0, 1)
+Kneutral = Kmax * (1 - t*t*(3 - 2*t))
+a = Neutral tones ? 0 : colored_shadow_amount
+K = Kneutral + (Kmax - Kneutral) * a
 if K = 1: C = M = Y = 0
 otherwise:
   C = (1 - R - K) / (1 - K)
@@ -445,45 +452,94 @@ otherwise:
   Y = (1 - B - K) / (1 - K)
 ```
 
-The implementation may use the algebraically equivalent stable forms
+The amount is finite and within `0..1`. Neutral tones retains its inactive
+stored amount. Neutral gray and exact black retain the existing separation at
+every amount. The neutral taper uses relative linear-RGB saturation from zero
+through 15%. At the default maximum-black setting, the implementation may use
+the algebraically equivalent stable forms
 `C = 1 - R / max(R,G,B)`, `M = 1 - G / max(R,G,B)`, and
 `Y = 1 - B / max(R,G,B)` outside the exact-black guard. This normalized CMY
 with pure process paints is the inverse of the fixed linear CMYK transmittance
-for source-color fidelity. ICC/profile handling, dot gain, configurable
-UCR/GCR, black-generation curves, physical ink simulation, and soft proofing
-remain deferred.
+for source-color fidelity. Rebalancing CMY for the selected K preserves that
+transmittance. The setting applies to RGB-derived CMYK fill and weighting
+fields, is undoable, persists in projects and reusable Document Presets, and
+survives Model changes without becoming a channel or temporal override.
+Missing settings in otherwise current-format documents default to Colored
+shadows at amount `1`. ICC/profile handling, dot gain, physical ink simulation,
+soft proofing and black-generation controls beyond this policy remain deferred.
+
+For SVG paths with identified exact process cyan, magenta, yellow, black or
+white fills and strokes, CMYK mappings use those paints' coverage where the
+decoder preserves their geometry and compositing. This includes single-color
+opacity gradients. Multiply preserves overprinted inks. Normal compositing
+knocks out underlying ink in proportion to the overlying paint's alpha. White
+carries zero ink. This identified process coverage bypasses RGB black
+generation. In supported mixed-color SVG trees, a per-pixel certainty field
+tracks surviving ambiguous solid or gradient paint through the same normal
+and multiply hierarchy. Pixels with no such contribution retain identified
+process coverage; uncertain pixels use the selected RGB separation. Decoded
+fields, certainty and coverage retain the SVG decoder's eight-bit precision;
+reduced previews preserve uncertainty over every contributing source footprint.
+RGB, luminance and alpha mappings continue to sample the rendered SVG. Trees
+with images, text, clips, masks, filters, patterns, unsupported blending or
+unpreservable geometry/paint semantics use RGB separation for the whole source.
 
 Color-derived response fields are associated with source alpha exactly once
 before spatial interpolation. Alpha is an independent scalar and is not
 alpha-multiplied again.
 
 For SourceColorAlpha, source alpha drives mark response/size exactly once,
-sampled source RGB supplies mark color, and channel opacity supplies
-presentation opacity. Source-color sampling converts straight sRGB to linear
+sampled source RGB supplies mark color, and channel opacity applies once to the
+completed local source-color plate without changing geometry, response curves,
+mark count, source mapping, or other authored settings. Source-color sampling converts straight sRGB to linear
 RGB, associates it with alpha for interpolation, interpolates associated RGB
 and alpha, and unassociates RGB when sampled alpha is positive. Positive alpha
 does not additionally attenuate mark color or opacity. At exactly zero sampled
 alpha, hidden RGB remains inspectable but the mark makes no visible paint
 contribution even when the configured minimum mark size is nonzero.
 
-Halftone models have fixed, non-user-selectable composition semantics. Let
-each ordered layer first produce its conventional layer-local premultiplied
-linear result `(P_i, A_i)` in stable mark order. For fractional mark coverage
-`q`, paint alpha `a`, layer opacity `o`, and straight-linear paint `C`, each
-mark uses `s = clamp(q * a * o)`, then:
+Halftone models have fixed, non-user-selectable composition semantics. Each
+channel first resolves its local geometric coverage and painter operations at
+authored paint alpha. Its Opacity slider then scales the completed local
+premultiplied RGB and alpha together exactly once, before cross-channel
+composition: `(P_i, A_i) = opacity_i * (P_local, A_local)`. This applies to RGB,
+CMYK, and SourceColorAlpha without changing geometry, response, paint alpha,
+other channels, or authored settings.
+
+For a contiguous channel-owned same-color run, apply each primitive's own fill
+rule before measuring cross-primitive multiplicity. At a geometric point covered
+by `n` original primitive footprints, with straight-linear paint `C` and authored
+paint alpha `a` (independent of the channel slider), the local field is:
 
 ```text
-P <- s*C + P*(1-s)
-A <- s   + A*(1-s)
+A = 1 - (1 - a)^n
+P = C * A
 ```
 
-For antialiased output, a maximal contiguous run of layer outputs with no
-per-primitive paints, fully opaque layer color, and full layer opacity joins
-its typed positive geometry before coverage is measured. The joined area is
-painted once with that layer color. Other outputs retain ordered per-primitive
-source-over. Each primitive's own fill rule is applied before joining; the
-join does not cross layers or channel-composition boundaries. Antialiasing-off
-output retains its hard-edge behavior.
+Antialiased pixels integrate that field linearly over their area before the
+fixed cross-channel equations below. Touching footprints have no overlapping
+area and cannot create an opacity seam. Genuine overlapping footprints retain
+source-over buildup from authored paint alpha. At `a = 1`, ordinary geometric
+union is sufficient, including at fractional channel opacity. Two overlapping
+opaque marks at 50% channel opacity have 50% alpha, just like one opaque mark.
+Two overlapping marks with 50% authored paint alpha first resolve to 75% local
+alpha and then become 37.5% at 50% channel opacity; one such mark becomes 25%.
+Work partitions and internal primitive boundaries do not create additional paint
+applications. Joins do not cross channel or distinct-paint boundaries.
+
+SourceColorAlpha uses solid source-colored marks/regions. Every positive
+realized source paint is fully opaque; zero paint contributes nothing, including
+where another mark exists. At each raster pixel center, original fill rules,
+true holes, and stable painter order choose one source color; the last covering
+positive paint wins. Apply authored channel opacity once to the completed local
+plate by multiplying its premultiplied RGB and alpha together. At 100% channel
+opacity, transparent PNG and Accurate preview alpha are only 0 or 255. At 96%
+and 50%, fully covered pixels are respectively alpha 245 and 128, including
+geometric overlaps. Zero channel opacity hides the plate without changing
+geometry, colors, visibility settings, response curves, or animation authority.
+Source-colored PNG/preview sampling uses hard pixel centers regardless of the
+ordinary antialiasing request. The existing optional garment-preparation export
+may subsequently threshold final alpha and apply explicitly enabled corrections.
 
 RGB uses additive linear Porter-Duff lighter composition:
 
@@ -501,26 +557,36 @@ A = 1 - product(1 - A_i)
 P = T - (1 - A)
 ```
 
-SourceColorAlpha uses conventional ordered source-over. All three produce
+SourceColorAlpha uses the solid local-plate and global-opacity rule above. All three produce
 straight sRGBA by returning `P / A` when `A` is positive and transparent black
 when `A` is zero. The equations preserve the accepted single-layer result.
 They are fixed model semantics, not user-selectable blend modes. ICC profiles,
-physical ink simulation, dot gain, configurable UCR/GCR, black-generation
-curves, and soft proofing are separate future concerns.
+physical ink simulation, dot gain and soft proofing remain separate future
+concerns. The document's RGB black-generation policy changes the input
+separations and rebalances CMY; it does not change these composition equations
+or identified SVG process coverage.
 
-SVG retains vector channel geometry and applies the same model equations with
-explicit same-document filter inputs, premultiplied-RGBA arithmetic, and
-`color-interpolation-filters="linearRGB"`. It must not rely on unspecified
-viewer blending, ordinary source-over for RGB/CMYK, or an embedded raster
-substitute.
+SVG retains vector channel geometry. Each channel has one editable parent
+`opacity` group around its local paint, preserving authored fill alpha and
+local coverage-depth handling. This group never spans channels. RGB and CMYK
+apply the same model equations
+with explicit same-document filter inputs, premultiplied-RGBA arithmetic, and
+`color-interpolation-filters="linearRGB"`; they do not substitute ordinary
+source-over or an embedded raster. SourceColorAlpha retains original editable
+geometry, source RGB, IDs, fill rules and painter order, with fully opaque
+positive paints inside one channel-opacity group. A source-only `crispEdges`
+hint requests hard display edges. A third-party SVG rasterizer may ignore this
+hint or antialias vector boundaries; Toniator transparent PNG is the explicit
+solid-pixel print output guarantee, not a guarantee about every SVG viewer.
 
 Final SVG serialization joins maximal contiguous runs of fully opaque geometry
 with channel-owned solid paint within each channel as editable NonZero compound
 paths. Each primitive retains its own filled meaning before joining; preserve
 exact circles and certified simple curves, and normalize other fill topology
 per primitive under explicit precision, work-limit, and cancellation checks.
-Per-primitive sampled paint and translucent geometry retain their original
-ordered vector primitives. This final-consumer operation does not change the
+Per-primitive sampled paint retains original ordered vector primitives with the
+SourceColorAlpha plate-opacity rule; other translucent geometry retains its
+ordered vector semantics. This final-consumer operation does not change the
 canonical scene, Pattern geometry, calibration, preview, or raster output.
 
 ### 4.6 Preview backdrop and export background
@@ -532,7 +598,8 @@ or export background. RGB and CMYK preview targets apply their selected black
 or white backdrop in the renderer's linear floating-point result before the
 preview's final sRGBA8 encoding, so coverage below an alpha-byte threshold
 still contributes visible color. SourceColorAlpha preview targets remain
-transparent over the viewer's neutral gray. The preview target and raster
+transparent over the viewer's neutral gray, with the same hard source-ink
+sampling and whole-channel opacity as PNG output at that target. The preview target and raster
 cache identity include this presentation choice; canonical scene identity and
 PNG export policy do not.
 
@@ -585,10 +652,14 @@ PNG rasterization also exposes a user-selectable antialiasing option:
 --antialiasing on|off
 ```
 
-The default is `on`. `off` produces hard-edged, non-antialiased rasterization.
-The application exposes the equivalent export control. This option applies
-only to PNG rasterization; SVG output is unchanged. Where a raster output or
-raster cache is keyed, the antialiasing choice participates in that identity,
+The default is `on` for RGB, CMYK, and unmodeled output. `off` produces
+hard-edged, non-antialiased rasterization. SourceColorAlpha always uses hard
+pixel-center sampling; the application shows its effective PNG antialiasing
+control as Off and unavailable, preserving the artist's ordinary RGB/CMYK AA
+choice when models change. Source channel opacity remains editable and applies
+globally after solid local paint. The PNG AA option does not change original
+SVG geometry. Where a raster output or raster cache is keyed, the effective
+sampling policy participates in that identity,
 but it does not alter the authoritative `Document`, family, realization,
 `RenderScene`, or scene authority.
 

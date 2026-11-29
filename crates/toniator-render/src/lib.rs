@@ -13,9 +13,9 @@ mod area_raster;
 #[cfg(feature = "fast-preview")]
 pub mod fast_preview;
 
-pub mod preview_tiles;
 #[cfg(feature = "prepared-crop-pilot")]
 pub mod prepared_crop_pilot;
+pub mod preview_tiles;
 mod sampled_predicates;
 mod streaming_png;
 pub use streaming_png::{
@@ -472,10 +472,12 @@ pub struct RenderOutputLayer {
     pub geometry: Arc<GeometryOutput>,
     /// Optional sampled paint, cardinally aligned to canonical marks or canonical regions.
     pub primitive_paints: Option<Arc<Vec<ColorValue>>>,
+    /// Binds producer-owned cell coverage to this exact immutable geometry allocation.
+    cell_partition_geometry: Option<Arc<GeometryOutput>>,
 }
 
 impl RenderOutputLayer {
-    /// Wraps one renderer-owned geometry and optional paint payload for immutable scene sharing.
+    /// Wraps renderer-owned geometry and optional paint for immutable, ordinarily ordered sharing.
     pub fn new(
         output_layer_id: toniator_domain::PatternOutputLayerId,
         geometry: GeometryOutput,
@@ -485,10 +487,11 @@ impl RenderOutputLayer {
             output_layer_id,
             geometry: Arc::new(geometry),
             primitive_paints: primitive_paints.map(Arc::new),
+            cell_partition_geometry: None,
         }
     }
 
-    /// Retains already shared cache payloads without cloning canonical geometry or sampled paint.
+    /// Retains shared cache payloads in ordinary paint order without cloning geometry or paint.
     pub fn from_shared(
         output_layer_id: toniator_domain::PatternOutputLayerId,
         geometry: Arc<GeometryOutput>,
@@ -498,7 +501,33 @@ impl RenderOutputLayer {
             output_layer_id,
             geometry,
             primitive_paints,
+            cell_partition_geometry: None,
         }
+    }
+
+    /// Attaches the canonical producer's cell-partition declaration to this immutable payload.
+    /// Only a producer that confines each primitive to a distinct complete structural cell may
+    /// declare DisjointCells. Replacing geometry or using Arc::make_mut invalidates the attachment;
+    /// this method does not inspect shapes, infer Pattern behavior, or authorize arbitrary unions.
+    pub fn with_mark_paint_partition(
+        mut self,
+        partition: toniator_geometry::CanonicalMarkPaintPartition,
+    ) -> Self {
+        self.cell_partition_geometry = matches!(
+            partition,
+            toniator_geometry::CanonicalMarkPaintPartition::DisjointCells
+        )
+        .then(|| Arc::clone(&self.geometry));
+        self
+    }
+
+    /// Reports whether construction's disjoint-cell invariant still names this exact mark payload.
+    /// Geometry replacement drops eligibility; sampled paint is excluded by the consuming layer.
+    fn has_disjoint_cell_partition(&self) -> bool {
+        self.cell_partition_geometry
+            .as_ref()
+            .is_some_and(|geometry| Arc::ptr_eq(geometry, &self.geometry))
+            && matches!(self.geometry(), GeometryOutput::CanonicalMarks(_))
     }
 
     /// Returns the immutable canonical geometry behind this painter-ordered output.
@@ -651,13 +680,15 @@ impl RenderScene {
     ///
     /// # Errors
     ///
+    /// Source-colored scene paint resolves to solid/absent ink only after full domain validation;
+    /// original geometry and already opaque sampled paint remain shared.
     /// Returns stable canvas, identity, model topology, geometry, paint, or channel diagnostics.
     fn build(
         canvas: CanvasSpec,
         family_fingerprint: String,
         realization_fingerprint: String,
         model: Option<HalftoneChannelModel>,
-        layers: Vec<RenderLayer>,
+        mut layers: Vec<RenderLayer>,
     ) -> Result<Self, RenderError> {
         validate_canvas(&canvas)?;
         if family_fingerprint.is_empty() || realization_fingerprint.is_empty() {
@@ -726,6 +757,9 @@ impl RenderScene {
                 ));
             }
         }
+        if model == Some(HalftoneChannelModel::SourceColorAlpha) {
+            normalize_source_ink(&mut layers)?;
+        }
         let scene_fingerprint = scene_fingerprint(
             &canvas,
             &family_fingerprint,
@@ -780,6 +814,43 @@ impl RenderScene {
     }
 }
 
+/// Resolves validated renderer-owned source paint to solid ink without changing original geometry.
+/// Positive source paint becomes opaque; zero remains absent. Authored channel opacity stays
+/// separate and applies once to the completed local plate. Existing
+/// opaque paint allocations stay shared. Authored project values and upstream mark selection stay
+/// outside this consumer boundary; invalid domains are rejected before this function is called.
+/// # Errors
+/// Returns a fallible paint allocation diagnostic before any scene is published.
+fn normalize_source_ink(layers: &mut [RenderLayer]) -> Result<(), RenderError> {
+    for layer in layers {
+        for output in &mut layer.outputs {
+            let Some(paints) = &output.primitive_paints else {
+                continue;
+            };
+            if paints
+                .iter()
+                .any(|paint| paint.alpha > 0.0 && paint.alpha < 1.0)
+            {
+                let mut opaque = Vec::new();
+                opaque.try_reserve_exact(paints.len()).map_err(|_| {
+                    RenderError::new(
+                        "scene.layer.source_color",
+                        "solid source paint allocation failed",
+                    )
+                })?;
+                opaque.extend(paints.iter().cloned().map(|mut paint| {
+                    if paint.alpha > 0.0 {
+                        paint.alpha = 1.0;
+                    }
+                    paint
+                }));
+                output.primitive_paints = Some(Arc::new(opaque));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl SceneIdentity {
     pub fn family_fingerprint(&self) -> &str {
         &self.family_fingerprint
@@ -793,6 +864,17 @@ impl SceneIdentity {
 }
 
 impl RenderLayer {
+    /// Admits one construction-owned disjoint-cell output with uniformly opaque solid source paint.
+    /// Channel opacity stays separate from local paint; sampled/translucent paints retain painter
+    /// order and authored-alpha overlap buildup. Admission is constant work at every density.
+    fn has_disjoint_solid_partition(&self) -> bool {
+        let [output] = self.outputs.as_slice() else {
+            return false;
+        };
+        self.color.alpha == 1.0
+            && output.primitive_paints().is_none()
+            && output.has_disjoint_cell_partition()
+    }
     /// Builds one solid-paint output layer with its structural output identity retained for rendering.
     ///
     /// # Errors
@@ -1188,7 +1270,8 @@ fn validate_geometry(geometry: &GeometryOutput) -> Result<(), RenderError> {
 ///
 /// Legacy circular adapters retain their accepted byte contract. Generalized marks include their
 /// complete family-site provenance, explicit fill semantics, and construction geometry so scene
-/// cache identity cannot conflate distinct authored-shape output.
+/// cache identity cannot conflate distinct authored-shape output. Producer-owned coverage
+/// partitions also participate, so ordered paint never reuses a partitioned scene identity.
 fn scene_fingerprint(
     canvas: &CanvasSpec,
     family: &str,
@@ -1230,6 +1313,9 @@ fn scene_fingerprint(
             add_scene_bytes(&mut hash, (layer.outputs.len() as u64).to_le_bytes());
         }
         for output in &layer.outputs {
+            if output.has_disjoint_cell_partition() {
+                add_scene_bytes(&mut hash, b"disjoint-cell-coverage-v1".iter().copied());
+            }
             if let GeometryOutput::CanonicalConnections(value) = output.geometry() {
                 add_scene_bytes(&mut hash, [0x43, 0x4e]);
                 add_scene_bytes(&mut hash, (value.strokes.len() as u64).to_le_bytes());
@@ -1281,7 +1367,38 @@ fn scene_fingerprint(
                         add_scene_bytes(&mut hash, (marks.len() as u64).to_le_bytes());
                         for mark in marks {
                             match mark {
-CanonicalMark::DeferredPath(mark) => { add_scene_bytes(&mut hash,[3]); append_scene_family_site_id(&mut hash,mark.source_site_id); append_scene_scope(&mut hash,mark.scope); append_scene_provenance(&mut hash,&mark.provenance); append_scene_fill_rule(&mut hash,mark.fill_rule); add_scene_bytes(&mut hash,[1]); add_scene_bytes(&mut hash,(mark.prototype.path().segments().len() as u64).to_le_bytes()); add_scene_bytes(&mut hash,[2]); for value in [mark.scale,mark.orientation_degrees,mark.destination.x,mark.destination.y,mark.prototype.anchor().x,mark.prototype.anchor().y] {add_scene_bytes(&mut hash,value.to_bits().to_le_bytes());} add_scene_bytes(&mut hash,mark.prototype.fingerprint().to_le_bytes()); add_scene_bytes(&mut hash,format!("{:?}",mark.coverage).bytes()); },
+                                CanonicalMark::DeferredPath(mark) => {
+                                    add_scene_bytes(&mut hash, [3]);
+                                    append_scene_family_site_id(&mut hash, mark.source_site_id);
+                                    append_scene_scope(&mut hash, mark.scope);
+                                    append_scene_provenance(&mut hash, &mark.provenance);
+                                    append_scene_fill_rule(&mut hash, mark.fill_rule);
+                                    add_scene_bytes(&mut hash, [1]);
+                                    add_scene_bytes(
+                                        &mut hash,
+                                        (mark.prototype.path().segments().len() as u64)
+                                            .to_le_bytes(),
+                                    );
+                                    add_scene_bytes(&mut hash, [2]);
+                                    for value in [
+                                        mark.scale,
+                                        mark.orientation_degrees,
+                                        mark.destination.x,
+                                        mark.destination.y,
+                                        mark.prototype.anchor().x,
+                                        mark.prototype.anchor().y,
+                                    ] {
+                                        add_scene_bytes(&mut hash, value.to_bits().to_le_bytes());
+                                    }
+                                    add_scene_bytes(
+                                        &mut hash,
+                                        mark.prototype.fingerprint().to_le_bytes(),
+                                    );
+                                    add_scene_bytes(
+                                        &mut hash,
+                                        format!("{:?}", mark.coverage).bytes(),
+                                    );
+                                }
 
                                 CanonicalMark::Circle {
                                     source_site_id,
@@ -1493,7 +1610,15 @@ CanonicalMark::DeferredPath(mark) => { add_scene_bytes(&mut hash,[3]); append_sc
                                 add_scene_bytes(&mut hash, sample.width.to_bits().to_le_bytes());
                             }
                             append_scene_fill_rule(&mut hash, stroke.outline.fill_rule);
-                        if !matches!(stroke.outline.coverage,toniator_geometry::MaterializationCoverage::Complete){add_scene_bytes(&mut hash,format!("{:?}",stroke.outline.coverage).bytes());}
+                            if !matches!(
+                                stroke.outline.coverage,
+                                toniator_geometry::MaterializationCoverage::Complete
+                            ) {
+                                add_scene_bytes(
+                                    &mut hash,
+                                    format!("{:?}", stroke.outline.coverage).bytes(),
+                                );
+                            }
                             add_scene_bytes(
                                 &mut hash,
                                 (stroke.outline.contours.len() as u64).to_le_bytes(),
@@ -1782,10 +1907,27 @@ pub enum RasterAntialiasing {
     Off,
 }
 
+/// Resolves source-colored ink sampling without changing source-driven canonical geometry.
+/// Source-colored print artwork uses one hard center sample per raster pixel so neighboring
+/// opaque marks select an authored paint instead of mixing antialiased coverage fields.
+/// RGB, CMYK and unmodeled outputs retain the caller's antialiasing choice.
+fn output_antialiasing(
+    model: Option<HalftoneChannelModel>,
+    requested: RasterAntialiasing,
+) -> RasterAntialiasing {
+    if model == Some(HalftoneChannelModel::SourceColorAlpha) {
+        RasterAntialiasing::Off
+    } else {
+        requested
+    }
+}
+
 /// Request-local edge/AA-Boolean work state shared across layers and marks.
 /// Sample queries preserve these allowances; their bounded target/edge loops poll cancellation.
 struct RasterWork<'a> {
     remaining_edges: usize,
+    /// Consumer-selected absolute curve sagitta in the final coordinate frame.
+    area_curve_tolerance: f64,
     remaining_boolean_operations: usize,
     /// Bounds retained optional split-support metadata across the complete preparation run.
     remaining_spatial_certificate_bytes: usize,
@@ -1831,6 +1973,7 @@ impl<'a> RasterWork<'a> {
     ) -> Self {
         Self {
             remaining_edges: limits.max_flattened_edges(),
+            area_curve_tolerance: 1.0 / 64.0,
             remaining_boolean_operations: limits.max_boolean_operations(),
             remaining_spatial_certificate_bytes: 8 * 1024 * 1024,
             refine_final_overlay: false,
@@ -2047,10 +2190,10 @@ impl PreviewRasterTarget {
 
     /// Describes only the derived raster target, including exact crop-transform bits.
     pub fn raster_identity(self) -> String {
-        let background=match self.background {
-            RasterBackground::Transparent=>"transparent",
-            RasterBackground::OpaqueBlack=>"black",
-            RasterBackground::OpaqueWhite=>"white",
+        let background = match self.background {
+            RasterBackground::Transparent => "transparent",
+            RasterBackground::OpaqueBlack => "black",
+            RasterBackground::OpaqueWhite => "white",
         };
         match self.viewport {
             Some(value) => format!(
@@ -2358,6 +2501,8 @@ pub fn rasterize_cancellable(
 /// Progress is consumer-only and excluded from pixels, scene identity, cache
 /// identity, edge policy, and cancellation. A primitive is reported only after
 /// all of its pixels have been composited into private layer storage.
+/// Source-colored native PNG output follows the shared hard-sampled print consumer;
+/// fitted and cropped workspace previews apply the same solid-ink sample policy.
 ///
 /// # Errors
 ///
@@ -2370,6 +2515,17 @@ pub fn rasterize_cancellable_with_progress(
     is_cancelled: &(dyn Fn() -> bool + Sync),
     report_progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<RasterSurface, RenderError> {
+    if scene.model == Some(HalftoneChannelModel::SourceColorAlpha) {
+        return rasterize_output_cancellable_with_progress(
+            scene,
+            background,
+            Some(native_output_target(scene)?),
+            RasterAntialiasing::Off,
+            limits,
+            is_cancelled,
+            report_progress,
+        );
+    }
     let prepared_scene = materialization::prepare_scene(scene, is_cancelled)?;
     let scene = prepared_scene.as_ref();
 
@@ -2405,9 +2561,9 @@ pub fn rasterize_cancellable_with_progress(
     Ok(surface)
 }
 
-/// Rerasterizes immutable canonical geometry for a PNG consumer. The
-/// accepted native call remains [`rasterize`] (no target, antialiasing on), so
-/// existing preview and baseline PNG bytes retain their established path.
+/// Rerasterizes immutable canonical geometry for a PNG consumer.
+/// Source-colored output uses hard center samples for solid ink and transparent holes;
+/// RGB and CMYK retain the caller's antialiasing choice. Workspace preview is separate.
 ///
 /// # Errors
 ///
@@ -2455,8 +2611,8 @@ pub fn rasterize_output_cancellable(
 /// Rasterizes a final output target with actual primitive progress and cooperative cancellation.
 ///
 /// Consumer background, dimensions and antialiasing never mutate canonical geometry. Explicit
-/// transforms are validated before materialization or pixel allocation. Native antialiased output
-/// retains the existing renderer path and its pixel authority.
+/// transforms are validated before materialization or pixel allocation. Source-colored final
+/// output uses the shared hard print sampling policy; other models retain their original path.
 ///
 /// # Errors
 /// Returns cancellation or checked target, flattening, edge-limit, and surface diagnostics.
@@ -2469,6 +2625,7 @@ pub fn rasterize_output_cancellable_with_progress(
     is_cancelled: &(dyn Fn() -> bool + Sync),
     report_progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<RasterSurface, RenderError> {
+    let antialiasing = output_antialiasing(scene.model, antialiasing);
     if target.is_none() && matches!(antialiasing, RasterAntialiasing::On) {
         return rasterize_cancellable_with_progress(
             scene,
@@ -2742,14 +2899,15 @@ fn rasterize_geometry_occupancy_in_window(
 
 /// Stable consumer-only identity suitable for a PNG cache. It intentionally
 /// includes no source, document, family, realization, or scene mutation: the
-/// scene fingerprint is the complete immutable canonical input. AA-on retains its area-v2 identity;
-/// sampled-v3 versions only the changed AA-off decisions, without modifying scene authority.
+/// scene fingerprint is the complete immutable canonical input. Ordinary area and sampled
+/// consumers version whole-channel opacity independently of unchanged solid source-ink sampling.
 pub fn raster_output_identity(
     scene: &RenderScene,
     background: RasterBackground,
     target: Option<OutputRasterTarget>,
     antialiasing: RasterAntialiasing,
 ) -> String {
+    let antialiasing = output_antialiasing(scene.model, antialiasing);
     let background = match background {
         RasterBackground::OpaqueBlack => "black",
         RasterBackground::OpaqueWhite => "white",
@@ -2759,10 +2917,12 @@ pub fn raster_output_identity(
         || "native".to_owned(),
         |target| format!("{}x{}", target.width, target.height),
     );
-    let consumer = if antialiasing == RasterAntialiasing::On {
-        "toniator-raster-output-area-v2"
+    let consumer = if scene.model == Some(HalftoneChannelModel::SourceColorAlpha) {
+        "toniator-raster-output-source-ink-v1"
+    } else if antialiasing == RasterAntialiasing::On {
+        "toniator-raster-output-channel-plate-area-v3"
     } else {
-        "toniator-raster-output-sampled-v3"
+        "toniator-raster-output-channel-plate-sampled-v4"
     };
     let antialiasing = match antialiasing {
         RasterAntialiasing::On => "on",
@@ -2811,6 +2971,7 @@ pub fn rasterize_preview_cancellable(
 ///
 /// Progress is non-authoritative and may be emitted from worker-owned raster
 /// work; it never changes the checked target transform, pixels, scene identity, or caching.
+/// Source-colored previews use the same solid-ink centers as PNG output at this target.
 ///
 /// # Errors
 ///
@@ -2846,7 +3007,7 @@ pub fn rasterize_preview_cancellable_with_progress(
     let height = target.height;
     let mut work = RasterWork::with_progress(
         limits,
-        RasterAntialiasing::On,
+        output_antialiasing(scene.model, RasterAntialiasing::On),
         is_cancelled,
         raster_progress_unit_count(scene),
         report_progress,
@@ -3099,7 +3260,14 @@ fn rasterize_layer(
     height: u32,
     work: &mut RasterWork<'_>,
 ) -> Result<Vec<PremultipliedLinearPixel>, RenderError> {
-    area_raster::rasterize_area_layer(layer, width, height, CanonicalRasterTransform::native(), None, work)
+    area_raster::rasterize_area_layer(
+        layer,
+        width,
+        height,
+        CanonicalRasterTransform::native(),
+        None,
+        work,
+    )
 }
 
 /// Rasterizes one fitted-preview layer with final target clipping and shared work accounting.
@@ -3114,9 +3282,45 @@ fn rasterize_layer_with_transform(
     transform: PreviewTransform,
     work: &mut RasterWork<'_>,
 ) -> Result<Vec<PremultipliedLinearPixel>, RenderError> {
-    area_raster::rasterize_area_layer(layer, width, height,
+    if work.antialiasing == RasterAntialiasing::Off {
+        let prepared = streaming_png::PreparedSampledLayer::new(
+            layer,
+            width,
+            height,
+            CanonicalRasterTransform::preview(transform),
+            Some([
+                transform.offset_x,
+                transform.offset_y,
+                transform.right,
+                transform.bottom,
+            ]),
+            work,
+        )?;
+        let mut pixels = allocate_linear_pixels(
+            width,
+            height,
+            background_pixel(RasterBackground::Transparent),
+        )?;
+        prepared.paint_region(
+            &mut pixels,
+            area_raster::PixelRegion::new(0, 0, width, height, width, height)?,
+            work,
+        )?;
+        return Ok(pixels);
+    }
+    area_raster::rasterize_area_layer(
+        layer,
+        width,
+        height,
         CanonicalRasterTransform::preview(transform),
-        Some([transform.offset_x, transform.offset_y, transform.right, transform.bottom]), work)
+        Some([
+            transform.offset_x,
+            transform.offset_y,
+            transform.right,
+            transform.bottom,
+        ]),
+        work,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -3222,8 +3426,14 @@ fn rasterize_layer_for_output(
     work: &mut RasterWork<'_>,
 ) -> Result<Vec<PremultipliedLinearPixel>, RenderError> {
     if antialiasing == RasterAntialiasing::On {
-        return area_raster::rasterize_area_layer(layer, target.width, target.height,
-            CanonicalRasterTransform::output(transform), None, work);
+        return area_raster::rasterize_area_layer(
+            layer,
+            target.width,
+            target.height,
+            CanonicalRasterTransform::output(transform),
+            None,
+            work,
+        );
     }
     let mut pixels = allocate_linear_pixels(
         target.width,
@@ -3241,13 +3451,38 @@ fn rasterize_layer_for_output(
             transform,
             antialiasing,
             &layer.color,
-            layer.opacity,
+            1.0,
             output.primitive_paints(),
             None,
             work,
         )?;
     }
+    apply_plate_opacity(&mut pixels, layer.opacity, work)?;
     Ok(pixels)
+}
+
+/// Applies authored channel opacity once after local paint resolves, before cross-channel composition.
+/// Premultiplied RGB and alpha scale together; paint alpha, straight color and geometry stay fixed.
+/// # Errors
+/// Returns cancellation before another bounded pixel interval is changed.
+fn apply_plate_opacity(
+    pixels: &mut [PremultipliedLinearPixel],
+    opacity: f64,
+    work: &RasterWork<'_>,
+) -> Result<(), RenderError> {
+    if opacity == 1.0 {
+        return Ok(());
+    }
+    for (index, pixel) in pixels.iter_mut().enumerate() {
+        if index & 1023 == 0 {
+            work.check()?;
+        }
+        pixel.red *= opacity;
+        pixel.green *= opacity;
+        pixel.blue *= opacity;
+        pixel.alpha *= opacity;
+    }
+    Ok(())
 }
 
 /// Conservatively rejects only primitives whose canonical bounds cannot touch a measurement crop.
@@ -3310,7 +3545,9 @@ fn rasterize_output_geometry<P: RasterPixelSink>(
                         target.width,
                         target.height,
                         mapped_sampled_ellipse(
-                            mark.center, mark.radius, CanonicalRasterTransform::output(transform),
+                            mark.center,
+                            mark.radius,
+                            CanonicalRasterTransform::output(transform),
                         )?,
                         primitive_paints
                             .and_then(|paints| paints.get(index))
@@ -3324,7 +3561,7 @@ fn rasterize_output_geometry<P: RasterPixelSink>(
             GeometryOutputPart::CanonicalMarks(marks) => {
                 for (index, mark) in marks.iter().enumerate() {
                     let outside = window.is_some_and(|window| match mark {
-CanonicalMark::DeferredPath(_) => true,
+                        CanonicalMark::DeferredPath(_) => true,
 
                         CanonicalMark::Circle { center, radius, .. } => {
                             bounds_outside_occupancy_window(
@@ -3920,7 +4157,7 @@ fn composite_canonical_mark<P: RasterPixelSink>(
     work: &mut RasterWork<'_>,
 ) -> Result<(), RenderError> {
     match mark {
- CanonicalMark::DeferredPath(_) => Ok(()),
+        CanonicalMark::DeferredPath(_) => Ok(()),
         CanonicalMark::Circle { center, radius, .. } => {
             composite_ellipse(
                 pixels,
@@ -3948,7 +4185,9 @@ fn composite_canonical_mark<P: RasterPixelSink>(
                 work.check()?;
                 for x in min_x..max_x {
                     let coverage = match mark.fill_rule {
-                        CanonicalFillRule::EvenOdd => polygon_coverage_even_odd(&edges, x, y, work)?,
+                        CanonicalFillRule::EvenOdd => {
+                            polygon_coverage_even_odd(&edges, x, y, work)?
+                        }
                         CanonicalFillRule::NonZero => polygon_coverage_nonzero(&edges, x, y, work)?,
                     };
                     if coverage == 0.0 {
@@ -5276,7 +5515,7 @@ fn write_stage5_svg(
     let width = compact_number(scene.canvas.width);
     let height = compact_number(scene.canvas.height);
     let mut document = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n<metadata>family={};realization={};scene={}</metadata>\n<defs><clipPath id=\"canvas-clip\"><rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\"/></clipPath></defs>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n<metadata>family={};realization={};scene={}</metadata>\n<defs><clipPath id=\"canvas-clip\"><rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\"/></clipPath></defs>\n",
         xml_escape(&scene.identity.family_fingerprint),
         xml_escape(&scene.identity.realization_fingerprint),
         xml_escape(&scene.identity.scene_fingerprint),
@@ -5286,9 +5525,17 @@ fn write_stage5_svg(
             continue;
         }
         let color = color_hex(&layer.color);
-        let opacity = compact_number(layer.color.alpha * layer.opacity);
-        document.push_str(&format!("<g id=\"channel-{}\" clip-path=\"url(#canvas-clip)\" fill=\"{color}\" fill-opacity=\"{opacity}\">\n", layer.channel_id.0));
-        write_svg_outputs(&mut document, layer, false, &mut svg_source_alpha::Transfer::default(), &scene.canvas, join)?;
+        let opacity = compact_number(layer.color.alpha);
+        let channel_opacity = compact_number(layer.opacity);
+        document.push_str(&format!("<g id=\"channel-{}\" clip-path=\"url(#canvas-clip)\" fill=\"{color}\" fill-opacity=\"{opacity}\" opacity=\"{channel_opacity}\">\n", layer.channel_id.0));
+        write_svg_outputs(
+            &mut document,
+            layer,
+            false,
+            &mut svg_source_alpha::Transfer::default(),
+            &scene.canvas,
+            join,
+        )?;
         document.push_str("</g>\n");
     }
     document.push_str("</svg>\n");
@@ -5299,8 +5546,8 @@ fn write_stage5_svg(
 ///
 /// RGB adds premultiplied linear channel colors and alpha with saturation; CMYK applies its
 /// fixed-transmittance equations. Both reference live unfiltered channels in the original frame.
-/// SourceColorAlpha transfers each live source paint to an affine linear-light encoding,
-/// retains ordered source-over, then applies one inverse transfer; opaque-only exports bypass it.
+/// SourceColorAlpha retains original opaque source fills and painter order inside one authored
+/// channel-opacity group; a crispEdges hint requests hard display sampling without baking geometry.
 ///
 /// # Errors
 /// Returns shared SVG cancellation, precision, allocation, or explicit work-limit diagnostics.
@@ -5320,13 +5567,14 @@ fn write_modeled_svg(
         && svg_source_alpha::needs_transfer(scene, join)?;
     let mut source_transfer = svg_source_alpha::Transfer::new(scene, transfer_enabled, join)?;
     let filtered = model != HalftoneChannelModel::SourceColorAlpha;
-    let reference_namespace = if filtered {
-        " xmlns:xlink=\"http://www.w3.org/1999/xlink\""
+    let reference_namespace = " xmlns:xlink=\"http://www.w3.org/1999/xlink\"";
+    let ink_hint = if model == HalftoneChannelModel::SourceColorAlpha {
+        " shape-rendering=\"crispEdges\""
     } else {
         ""
     };
     let mut document = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"{reference_namespace} width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n<title>{title}</title>\n<metadata>family={};realization={};scene={}</metadata>\n<defs><clipPath id=\"canvas-clip\"><rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\"/></clipPath>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"{reference_namespace}{ink_hint} width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n<title>{title}</title>\n<metadata>family={};realization={};scene={}</metadata>\n<defs><clipPath id=\"canvas-clip\"><rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\"/></clipPath>\n",
         xml_escape(&scene.identity.family_fingerprint),
         xml_escape(&scene.identity.realization_fingerprint),
         xml_escape(&scene.identity.scene_fingerprint),
@@ -5354,10 +5602,17 @@ fn write_modeled_svg(
         document.push_str(&format!("<g id=\"{id}\" filter=\"url(#{filter})\">\n"));
     }
     if source_transfer.enabled() {
-        document.push_str("<g id=\"source-alpha-composition\" filter=\"url(#source-alpha-encode)\">\n");
+        document
+            .push_str("<g id=\"source-alpha-composition\" filter=\"url(#source-alpha-encode)\">\n");
     }
     for layer in &scene.layers {
-        write_svg_channel_group(&mut document, layer, &mut source_transfer, &scene.canvas, join)?;
+        write_svg_channel_group(
+            &mut document,
+            layer,
+            &mut source_transfer,
+            &scene.canvas,
+            join,
+        )?;
     }
     if filtered || source_transfer.enabled() {
         document.push_str("</g>\n");
@@ -5434,8 +5689,8 @@ fn write_cmyk_svg_filter_definitions(document: &mut String, scene: &RenderScene)
 
 /// Serializes one live unfiltered modeled channel with unchanged local paint and visibility.
 /// Original-frame pointwise RGB/CMYK inputs are bounded by their explicit filter regions and the
-/// final outer canvas clip; no redundant per-channel clip resamples coverage. SourceColorAlpha
-/// retains live source paint and per-mark opacity, with pointwise transfer only when required.
+/// final outer canvas clip; no redundant per-channel clip resamples coverage. Each model
+/// retains authored local paint; channel opacity applies once on its completed parent group.
 /// # Errors
 /// Returns shared SVG cancellation, precision, allocation, or explicit work-limit diagnostics.
 fn write_svg_channel_group(
@@ -5451,9 +5706,10 @@ fn write_svg_channel_group(
     }
     let style = (!styles.is_empty()).then(|| format!(" style=\"{}\"", styles.join(";")));
     document.push_str(&format!(
-        "<g id=\"channel-{}\"{}>\n",
+        "<g id=\"channel-{}\"{} opacity=\"{}\">\n",
         layer.channel_id.0,
         style.unwrap_or_default(),
+        compact_number(layer.opacity),
     ));
     write_svg_outputs(document, layer, true, source_transfer, canvas, join)?;
     document.push_str("</g>\n");
@@ -5465,7 +5721,10 @@ fn write_svg_channel_group(
 /// Paint-bearing or translucent outputs flush the current run before their
 /// original ordered serializer is called. Every output retains its ordered ordinal in primitive
 /// IDs, including empty outputs; paint and primitive enumeration remain local to that output.
-/// Transferred source paint stays per-primitive so live edits retain ordered linear-light composition.
+/// Source-colored paint stays on original opaque primitives; the enclosing channel applies opacity
+/// once after their stable painter order resolves the local plate.
+/// Opaque same-ink runs emit one editable compound at any channel opacity; fractional paint
+/// retains analytic coverage depth. The enclosing channel group scales the completed result.
 ///
 /// # Errors
 /// Returns cancellation, work-limit, precision, or geometry diagnostics.
@@ -5481,22 +5740,13 @@ fn write_svg_outputs(
     let mut run_ordinal = 0_usize;
     for (output_ordinal, output) in layer.outputs.iter().enumerate() {
         join.check()?;
-        let eligible = !source_transfer.enabled()
-            && layer.color.alpha == 1.0
-            && layer.opacity == 1.0
-            && output.primitive_paints.is_none();
+        let eligible = !source_transfer.enabled() && output.primitive_paints.is_none();
         if eligible {
-            run.push(output.geometry());
+            run.push(output);
             continue;
         }
         if !run.is_empty() {
-            join.write_run(
-                document,
-                layer.channel_id.0,
-                run_ordinal,
-                &layer.color,
-                &run,
-            )?;
+            write_svg_uniform_run(document, layer, run_ordinal, &run, join)?;
             run_ordinal += 1;
             run.clear();
         }
@@ -5513,15 +5763,52 @@ fn write_svg_outputs(
         )?;
     }
     if !run.is_empty() {
+        write_svg_uniform_run(document, layer, run_ordinal, &run, join)?;
+    }
+    Ok(())
+}
+
+/// Selects opaque union or analytic translucent coverage for one ordered uniform ink run.
+/// # Errors
+/// Returns the unchanged SVG work, precision, cancellation, formatting or allocation diagnostic.
+fn write_svg_uniform_run(
+    document: &mut String,
+    layer: &RenderLayer,
+    ordinal: usize,
+    outputs: &[&RenderOutputLayer],
+    join: &mut svg_join::SvgJoin<'_>,
+) -> Result<(), RenderError> {
+    if layer.color.alpha == 0.0 {
+        document.push_str("<g fill-opacity=\"0\">\n");
+        let geometries: Vec<_> = outputs.iter().map(|output| output.geometry()).collect();
         join.write_run(
             document,
             layer.channel_id.0,
-            run_ordinal,
+            ordinal,
             &layer.color,
-            &run,
+            &geometries,
         )?;
+        document.push_str("</g>\n");
+        Ok(())
+    } else if layer.color.alpha < 1.0 {
+        join.write_uniform_run(
+            document,
+            layer.channel_id.0,
+            ordinal,
+            &layer.color,
+            1.0,
+            outputs,
+        )
+    } else {
+        let geometries: Vec<_> = outputs.iter().map(|output| output.geometry()).collect();
+        join.write_run(
+            document,
+            layer.channel_id.0,
+            ordinal,
+            &layer.color,
+            &geometries,
+        )
     }
-    Ok(())
 }
 
 /// Serializes validated canonical geometry without resolving document resources.
@@ -5529,8 +5816,8 @@ fn write_svg_outputs(
 /// This final consumer intersects closed fills with the canvas, omits empty/zero-radius
 /// geometry, and preserves output-ordinal/primitive-index IDs, paint indices, fill rules, and order.
 /// Curve coordinates retain roundtrip precision and canonical cubic controls;
-/// partial circles retain their original radius in local relative arcs. Source-alpha transfer
-/// attaches to the editable primitive itself; its unmodified fill remains source-color authority.
+/// partial circles retain their original radius in local relative arcs. Source-colored positive
+/// fills remain opaque on each original primitive; whole-channel opacity lives on its parent.
 ///
 /// # Errors
 /// Returns cancellation, work-limit, allocation, closure, or precision diagnostics before publication.
@@ -5570,10 +5857,7 @@ fn write_svg_geometry(
                         |layer| {
                             format!(
                                 " fill-opacity=\"{}\"",
-                                compact_number(
-                                    output_primitive_paint(layer, output, index).alpha
-                                        * layer.opacity
-                                )
+                                compact_number(output_primitive_paint(layer, output, index).alpha)
                             )
                         },
                     );
@@ -5608,15 +5892,12 @@ fn write_svg_geometry(
                         |layer| {
                             format!(
                                 " fill-opacity=\"{}\"",
-                                compact_number(
-                                    output_primitive_paint(layer, output, index).alpha
-                                        * layer.opacity
-                                )
+                                compact_number(output_primitive_paint(layer, output, index).alpha)
                             )
                         },
                     );
                     match mark {
-                        CanonicalMark::DeferredPath(_) => {},
+                        CanonicalMark::DeferredPath(_) => {}
                         CanonicalMark::Circle { center, radius, .. } => {
                             let transfer = source_transfer.attribute();
                             let id = layer.map_or_else(String::new, |_| {
@@ -5672,7 +5953,7 @@ fn write_svg_geometry(
                         format!(
                             " fill=\"{}\" fill-opacity=\"{}\"",
                             color_hex(&value.color),
-                            compact_number(value.color.alpha * value.opacity)
+                            compact_number(value.color.alpha)
                         )
                     });
                     let transfer = source_transfer.attribute();
@@ -5684,6 +5965,11 @@ fn write_svg_geometry(
             GeometryOutputPart::CanonicalRegions(regions) => {
                 for (index, region) in regions.regions().iter().enumerate() {
                     join.check()?;
+                    if layer.is_some_and(|value| {
+                        output_primitive_paint(value, output, index).alpha == 0.0
+                    }) {
+                        continue;
+                    }
                     if region.bounds.max.x < 0.0
                         || region.bounds.max.y < 0.0
                         || region.bounds.min.x > canvas.width
@@ -5700,7 +5986,7 @@ fn write_svg_geometry(
                         format!(
                             " fill=\"{}\" fill-opacity=\"{}\"",
                             color_hex(paint),
-                            compact_number(paint.alpha * value.opacity)
+                            compact_number(paint.alpha)
                         )
                     });
                     let transfer = source_transfer.attribute();
@@ -6360,7 +6646,10 @@ mod stage20e2_limit_tests {
                             f64::from(x) + (f64::from(sub_x) + 0.5) / f64::from(SUBPIXEL_GRID),
                             f64::from(row) + (f64::from(sub_y) + 0.5) / f64::from(SUBPIXEL_GRID),
                         );
-                        direct += u16::from(point_in_nonzero_outline(&edges, point, &work).expect("finite fixture winding"));
+                        direct += u16::from(
+                            point_in_nonzero_outline(&edges, point, &work)
+                                .expect("finite fixture winding"),
+                        );
                     }
                 }
                 assert_eq!(
@@ -6480,7 +6769,10 @@ mod stage20e2_limit_tests {
                             f64::from(x) + (f64::from(sub_x) + 0.5) / f64::from(samples),
                             f64::from(row) + (f64::from(sub_y) + 0.5) / f64::from(samples),
                         );
-                        direct += u16::from(point_in_nonzero_outline(edges, point, &work).expect("finite fixture winding"));
+                        direct += u16::from(
+                            point_in_nonzero_outline(edges, point, &work)
+                                .expect("finite fixture winding"),
+                        );
                     }
                 }
                 assert_eq!(
@@ -6600,7 +6892,10 @@ mod stage20e2_limit_tests {
                         f64::from(x) + (f64::from(sub_x) + 0.5) / f64::from(SUBPIXEL_GRID),
                         100.0 + (f64::from(sub_y) + 0.5) / f64::from(SUBPIXEL_GRID),
                     );
-                    direct += u16::from(point_in_nonzero_outline(&edges, point, &work).expect("finite fixture winding"));
+                    direct += u16::from(
+                        point_in_nonzero_outline(&edges, point, &work)
+                            .expect("finite fixture winding"),
+                    );
                 }
             }
             assert_eq!(

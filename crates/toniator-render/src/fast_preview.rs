@@ -29,7 +29,7 @@ use vello_common::{
 };
 
 /// Identifies the pinned refined contour and fixed model-composition algorithm.
-pub const ALGORITHM_VERSION: &str = "vello-hybrid-72c2fb0-refined-circle-linear-v1";
+pub const ALGORITHM_VERSION: &str = "vello-hybrid-72c2fb0-channel-plate-linear-v2";
 const MIB: u64 = 1024 * 1024;
 const MAX_DIMENSION: u32 = 4096;
 const MAX_CIRCLE_RADIUS_PIXELS: f64 = 8192.0;
@@ -246,7 +246,7 @@ impl FastPreviewPlan {
         for layer in scene.layers() {
             let mut elements = 0_u64;
             let mut tiles = 0_u64;
-            let opaque = layer.color().alpha == 1.0 && layer.opacity() == 1.0;
+            let opaque = layer.color().alpha == 1.0;
             visit_circles(layer, |center, radius| {
                 check_cancel(cancelled)?;
                 let projected_radius = radius * frame.scale;
@@ -452,7 +452,8 @@ impl FastPreviewPlan {
 
 /// Checks the ENTIRE scene, including invisible outputs, before any encoding or adapter attempt.
 /// # Errors
-/// Rejects unmodeled/source-color, multi-output, sampled paint or any non-circle canonical category.
+/// Rejects unmodeled/source-color, multi-output, sampled paint, non-circle geometry, or fractional
+/// multi-primitive ink whose geometric coverage-depth integration requires the Accurate renderer.
 pub fn validate_scene(scene: &RenderScene) -> Result<(), FastPreviewError> {
     if !matches!(
         scene.model(),
@@ -469,6 +470,11 @@ pub fn validate_scene(scene: &RenderScene) -> Result<(), FastPreviewError> {
             ));
         }
         let output = &layer.outputs()[0];
+        if layer.color().alpha < 1.0 && output.geometry().primitive_count() > 1 {
+            return Err(FastPreviewError::UnsupportedScene(
+                "fractional multi-primitive ink requires Accurate coverage integration",
+            ));
+        }
         if output.primitive_paints().is_some() {
             return Err(FastPreviewError::UnsupportedScene(
                 "per-primitive paints are unsupported",
@@ -710,6 +716,7 @@ impl FastPreviewDevice {
 
     /// Encodes admitted canonical circles once per exact zoom, preserving IDs/order/radii and guards.
     /// Full opaque channels form one positive compound path; translucent circles remain ordered.
+    /// Local paint keeps authored alpha; each model-composition layer applies channel opacity once.
     /// # Errors
     /// Returns cancellation/allocation/resource/device failure without a publishable partial root.
     pub fn prepare(
@@ -746,16 +753,16 @@ impl FastPreviewDevice {
             if !layer.visible() {
                 continue;
             }
-            native.push_layer(None, Some(mode), Some(1.0), None, None);
+            native.push_layer(None, Some(mode), Some(layer.opacity() as f32), None, None);
             let color = layer.color();
             native.set_paint(AlphaColor::<Srgb>::new([
                 color.red as f32,
                 color.green as f32,
                 color.blue as f32,
-                (color.alpha * layer.opacity()) as f32,
+                color.alpha as f32,
             ]));
             native.set_fill_rule(Fill::NonZero);
-            let opaque = color.alpha == 1.0 && layer.opacity() == 1.0;
+            let opaque = color.alpha == 1.0;
             let mut compound = Vec::new();
             if opaque {
                 compound

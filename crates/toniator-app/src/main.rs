@@ -12,6 +12,7 @@ mod app_events;
 mod application_model;
 mod automation;
 mod calibration_preparation;
+mod cmyk_black_generation;
 #[cfg(test)]
 use toniator_engine::evaluate_with_limits;
 mod components;
@@ -3953,6 +3954,7 @@ struct AppState {
     save_error_at_start: Option<Rc<()>>,
     shell: components::ToniatorMainShell,
     selector: gtk::DropDown,
+    black_generation: cmyk_black_generation::Controls,
     channel_segments: gtk::Box,
     inspector_catalog: gtk::Box,
     active_pattern: gtk::Label,
@@ -4392,6 +4394,7 @@ fn build_window(app: &gtk::Application) -> Rc<RefCell<AppState>> {
     shell.new_button().set_menu_model(Some(&new_menu));
     document_presets::label_menu(&shell.new_button());
     let selector = shell.model_selector();
+    let black_generation = cmyk_black_generation::build(&selector);
     selector.set_model(Some(&gtk::StringList::new(
         &PreviewModel::ALL.map(PreviewModel::label),
     )));
@@ -4567,6 +4570,7 @@ fn build_window(app: &gtk::Application) -> Rc<RefCell<AppState>> {
         save_error_at_start: None,
         shell,
         selector,
+        black_generation,
         channel_segments,
         inspector_catalog,
         active_pattern: gtk::Label::new(None),
@@ -4696,6 +4700,7 @@ fn build_window(app: &gtk::Application) -> Rc<RefCell<AppState>> {
         Err(error) => state.borrow_mut().preview_source_worker_unavailable = Some(error),
     }
     connect_endpoint_controls(&state);
+    cmyk_black_generation::connect(&state);
     let bridge = take_preview_fault(
         &state.borrow().preview_failure_hook,
         "main",
@@ -7383,7 +7388,7 @@ fn inspector_field_guidance(field: PropertyFieldId) -> &'static str {
             "Sets transparency in the solid channel color: 0 is transparent and 1 is opaque. This differs from sampled source Alpha and from overall channel Opacity."
         }
         PropertyFieldId::Opacity => {
-            "Sets the overall visibility of this channel without changing its geometry. It is separate from solid-color Alpha and from sampled source Alpha."
+            "Fades the completed channel once before channels combine, including overlapping marks, without changing geometry, response, paint alpha, or other channels. Source color + alpha paints solid source-colored marks first; source transparency controls their footprint."
         }
         PropertyFieldId::Visibility => "Shows or hides this channel.",
         PropertyFieldId::DefinitionSelection => "Chooses the pattern design used by this channel.",
@@ -27270,6 +27275,7 @@ fn print_preparation_controls_handles(
         export: controls.export.clone(),
         close: controls.close.clone(),
         syncing: Rc::clone(&controls.syncing),
+        ordinary_antialiasing: Cell::new(controls.ordinary_antialiasing.get()),
         selection: Cell::new(controls.selection.get()),
         selection_valid: Cell::new(controls.selection_valid.get()),
         selected_unit: Cell::new(controls.selected_unit.get()),
@@ -27393,6 +27399,24 @@ fn sync_print_preparation_surface(state: &mut AppState) {
         .as_ref()
         .filter(|surface| surface.workspace_generation == workspace_generation)
         .map(|surface| {
+            let source_ink = model == Some(HalftoneChannelModel::SourceColorAlpha);
+            let aa = surface.controls.options.antialiasing();
+            let was_syncing = surface.controls.syncing.replace(true);
+            if source_ink {
+                if surface.controls.ordinary_antialiasing.get().is_none() {
+                    surface.controls.ordinary_antialiasing.set(Some(aa.selected()));
+                }
+                aa.set_selected(1);
+            } else if let Some(previous) = surface.controls.ordinary_antialiasing.take() {
+                aa.set_selected(previous);
+            }
+            aa.set_sensitive(!source_ink);
+            aa.set_tooltip_text(Some(if source_ink {
+                "Source color + alpha uses hard pixel-center samples. At 100% channel opacity the PNG has solid ink and clear holes; channel opacity applies globally."
+            } else {
+                "Chooses smooth or hard PNG edges for RGB and CMYK output."
+            }));
+            surface.controls.syncing.set(was_syncing);
             let prepared = surface.controls.prepare_toggle.is_active();
             let transparent_backing = surface.controls.options.background().selected() == 1
                 || (surface.controls.options.background().selected() == 0
@@ -32953,6 +32977,7 @@ fn sync_ui(state: &mut AppState) {
         .animation_settings
         .set_enabled(state.workspace.is_some() && !lifecycle_is_busy(state));
     state.selector.set_sensitive(policy.selector_enabled);
+    cmyk_black_generation::sync(state);
     state.actions.undo.set_enabled(policy.undo_enabled);
     state.actions.redo.set_enabled(policy.redo_enabled);
     let calibration_pending = state.pending_inspector_calibration.is_some();

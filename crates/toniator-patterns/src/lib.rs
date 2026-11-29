@@ -59,7 +59,10 @@ use std::{
 };
 
 use rayon::prelude::*;
-pub use toniator_geometry::{ConstructionContext, ConstructionCounter, ConstructionMode, ConstructionMetrics};
+pub use toniator_geometry::{
+    CanonicalMarkPaintPartition, ConstructionContext, ConstructionCounter, ConstructionMode,
+    ConstructionMetrics,
+};
 use serde::Serialize;
 use spade::{
     DelaunayTriangulation, HasPosition, HierarchyHintGenerator, Point2 as SpadePoint, Triangulation,
@@ -13419,6 +13422,7 @@ pub fn realize_typed_canonical_marks_with_response_cancellable(
         source_identity: source.identity().clone(),
         response: request.response,
         marks,
+        paint_partition: toniator_geometry::CanonicalMarkPaintPartition::OrderedPrimitives,
         paints,
         usage,
     };
@@ -14892,6 +14896,8 @@ pub struct CanonicalMarkRealization {
     pub source_identity: toniator_sampling::SourceIdentity,
     pub response: MarkResponse,
     pub marks: Vec<CanonicalMark>,
+    /// Construction-owned coverage grouping, independent of channel presentation and source paint.
+    pub paint_partition: toniator_geometry::CanonicalMarkPaintPartition,
     pub paints: Option<Vec<SampledSourcePaint>>,
     /// Complete pre-clip semantic survival, independent from constructed material.
     pub usage: SiteUsageSet,

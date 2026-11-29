@@ -1645,6 +1645,8 @@ impl PhysicalPrintSizeDto {
 /// The shared current-v11 configuration stores Start intent and End overrides without project timing.
 #[derive(Serialize, Deserialize)]
 struct DocumentConfigurationDtoV12 {
+    #[serde(default)]
+    cmyk_black_generation: toniator_domain::CmykBlackGeneration,
     pattern_definition_bundles: Vec<PatternDefinitionBundleDtoV6>,
     pattern_settings: DocumentPatternSettingsDto,
     response_settings: DocumentResponseSettingsDto,
@@ -3861,6 +3863,7 @@ impl DocumentConfigurationDtoV12 {
             }
         };
         Ok(Self {
+            cmyk_black_generation: configuration.cmyk_black_generation(),
             pattern_definition_bundles: configuration
                 .pattern_definition_bundles()
                 .iter()
@@ -3966,6 +3969,7 @@ impl DocumentConfigurationDtoV12 {
             }
         }?
         .with_appearance_baseline(appearance_baseline)?
+        .with_cmyk_black_generation(self.cmyk_black_generation)?
         .with_response_authority(response_settings, channel_response_overrides)?;
         let document = document.with_temporal_authority(toniator_domain::ProjectTiming::default(), end_overrides)?;
         let calibrations = self.saved_calibrations.into_iter()

@@ -1202,6 +1202,16 @@ pub enum CanonicalMark {
     DeferredPath(std::sync::Arc<DeferredPathMark>),
 }
 
+/// Producer-owned coverage grouping for one immutable canonical mark output.
+/// DisjointCells declares that construction confines each mark to a distinct structural cell;
+/// consumers never infer this invariant from Pattern names, proximity, or an opacity threshold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanonicalMarkPaintPartition {
+    #[default]
+    OrderedPrimitives,
+    DisjointCells,
+}
+
 impl CanonicalCircleMark {
     pub fn new(
         source_site_id: SiteId,

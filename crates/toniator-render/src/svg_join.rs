@@ -19,6 +19,23 @@ const BOOLEAN_SCALE: f64 = 1.0e12;
 const FLATTEN_TOLERANCE: f64 = 1.0e-8;
 
 type Contour = Vec<[f64; 2]>;
+type DepthShapes = Vec<Vec<Contour>>;
+#[path = "svg_circle_depth.rs"]
+mod circle_depth;
+
+/// Associates a normalized coverage footprint with its half-open interval of equal geometric depths.
+struct DepthBand {
+    geometry: DepthGeometry,
+    first: usize,
+    end: usize,
+}
+
+/// Keeps the first footprint analytic and represents only changed higher-depth boundaries explicitly.
+enum DepthGeometry {
+    Canonical,
+    Data(String),
+    Polygons(DepthShapes),
+}
 
 /// Request-local work and cancellation authority for final SVG path emission.
 pub(super) struct SvgJoin<'a> {
@@ -27,6 +44,11 @@ pub(super) struct SvgJoin<'a> {
     height: f64,
     remaining_edges: usize,
     cancelled: &'a (dyn Fn() -> bool + Sync),
+    /// Shares finite coverage-depth edge/Boolean allowances across the entire SVG request.
+    coverage_work: super::RasterWork<'a>,
+    /// Preserves cumulative normalization/split error across every run in the current channel.
+    coverage_omissions: super::area_raster::AreaOmissionBudget,
+    coverage_channel: Option<u64>,
 }
 
 impl<'a> SvgJoin<'a> {
@@ -43,7 +65,21 @@ impl<'a> SvgJoin<'a> {
         if max_edges == 0 {
             return Err(err("svg.limits.edges", "SVG edge limit must be positive"));
         }
+        let coverage_limits = super::RasterizationLimits::new(
+            max_edges.min(super::RasterizationLimits::default().max_flattened_edges()),
+        )?;
+        let mut coverage_work = super::RasterWork::with_progress(
+            coverage_limits,
+            super::RasterAntialiasing::On,
+            cancelled,
+            0,
+            &super::ignore_raster_progress,
+        );
+        coverage_work.area_curve_tolerance = canvas.width.max(canvas.height) * 1.0e-7;
         let join = Self {
+            coverage_work,
+            coverage_omissions: super::area_raster::AreaOmissionBudget::default(),
+            coverage_channel: None,
             axis: canvas.width.max(canvas.height),
             width: canvas.width,
             height: canvas.height,
@@ -194,6 +230,27 @@ impl<'a> SvgJoin<'a> {
         color: &ColorValue,
         outputs: &[&GeometryOutput],
     ) -> Result<(), RenderError> {
+        self.write_compound(
+            document,
+            &format!("channel-{channel_id}-opaque-join-{run_ordinal}"),
+            color,
+            None,
+            outputs,
+        )
+    }
+
+    /// Serializes one positive compound with an explicit identity and optional paint-alpha weight.
+    /// Geometry normalization and exact canonical curve/circle emission share the ordinary join path.
+    /// # Errors
+    /// Returns the unchanged SVG work, cancellation, allocation, precision or formatting diagnostic.
+    fn write_compound(
+        &mut self,
+        document: &mut String,
+        path_id: &str,
+        color: &ColorValue,
+        opacity: Option<f64>,
+        outputs: &[&GeometryOutput],
+    ) -> Result<(), RenderError> {
         let mut data = String::new();
         for geometry in outputs {
             self.check()?;
@@ -264,9 +321,329 @@ CanonicalMark::DeferredPath(_) => {},
         document
             .try_reserve(data.len() + 160)
             .map_err(|_| err("svg.allocation", "SVG document allocation failed"))?;
-        writeln!(document, "<path id=\"channel-{channel_id}-opaque-join-{run_ordinal}\" d=\"{data}\" fill=\"{}\" fill-rule=\"nonzero\"/>", color_hex(color))
-            .map_err(|_| err("svg.format", "SVG path formatting failed"))?;
+        let opacity =
+            opacity.map_or_else(String::new, |value| format!(" fill-opacity=\"{value}\""));
+        writeln!(
+            document,
+            "<path id=\"{path_id}\" d=\"{data}\" fill=\"{}\"{opacity} fill-rule=\"nonzero\"/>",
+            color_hex(color)
+        )
+        .map_err(|_| err("svg.format", "SVG path formatting failed"))?;
         Ok(())
+    }
+
+    /// Proves a whole circular run has no positive-area inter-primitive overlap before flattening.
+    /// A sweep culls outward-rounded X bounds; exact two-term axis comparisons admit tangent
+    /// circles, while non-axis distance comparisons use conservative rounded enclosures.
+    /// This geometry proof changes no primitive or paint ordering and shares the request work cap.
+    /// # Errors
+    /// Returns cancellation, finite-work exhaustion or fallible allocation diagnostics.
+    fn disjoint_circles(
+        &mut self,
+        outputs: &[&super::RenderOutputLayer],
+    ) -> Result<bool, RenderError> {
+        let mut circles: Vec<(Point2, f64, f64, f64)> = Vec::new();
+        for output in outputs {
+            for part in output.geometry().parts() {
+                let mut append = |center: Point2, radius: f64| -> Result<(), RenderError> {
+                    self.check()?;
+                    if radius == 0.0 || !self.circle_intersects_canvas(center, radius) {
+                        return Ok(());
+                    }
+                    self.coverage_work.remaining_edges = self
+                        .coverage_work
+                        .remaining_edges
+                        .checked_sub(4)
+                        .ok_or_else(|| {
+                            err("svg.limits.edges", "SVG circle proof edge limit exceeded")
+                        })?;
+                    circles
+                        .try_reserve(1)
+                        .map_err(|_| err("svg.allocation", "circle proof allocation failed"))?;
+                    circles.push((
+                        center,
+                        radius,
+                        (center.x - radius).next_down(),
+                        (center.x + radius).next_up(),
+                    ));
+                    Ok(())
+                };
+                match part {
+                    GeometryOutputPart::CircularMarks(marks) => {
+                        for mark in marks {
+                            append(mark.center, mark.radius)?;
+                        }
+                    }
+                    GeometryOutputPart::CanonicalMarks(marks) => {
+                        for mark in marks {
+                            if let CanonicalMark::Circle { center, radius, .. } = mark {
+                                append(*center, *radius)?;
+                            } else {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+            }
+        }
+        circles.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
+        let mut active: Vec<usize> = Vec::new();
+        for (index, &(center, radius, left, _)) in circles.iter().enumerate() {
+            self.check()?;
+            active.retain(|&previous| circles[previous].3 >= left);
+            for &previous in &active {
+                self.coverage_work.remaining_boolean_operations = self
+                    .coverage_work
+                    .remaining_boolean_operations
+                    .checked_sub(1)
+                    .ok_or_else(|| {
+                        err(
+                            "svg.limits.boolean_operations",
+                            "SVG circle proof work limit exceeded",
+                        )
+                    })?;
+                self.check()?;
+                let (other, other_radius, _, _) = circles[previous];
+                if !circles_are_disjoint((center, radius), (other, other_radius)) {
+                    return Ok(false);
+                }
+            }
+            active
+                .try_reserve(1)
+                .map_err(|_| err("svg.allocation", "circle proof sweep allocation failed"))?;
+            active.push(index);
+        }
+        Ok(true)
+    }
+
+    /// Emits a uniform translucent run as analytic weighted coverage-depth paths.
+    /// Nested footprints contribute a*(1-a)^(d-1); arithmetic addition combines premultiplied
+    /// coverage before the channel is composed. Genuine geometric overlap therefore builds ink,
+    /// while independently antialiased neighboring primitive edges never open a false seam.
+    /// Geometry stays editable in explicit canonical-coordinate paths in the local definitions.
+    /// # Errors
+    /// Returns shared edge-budget, cancellation, checked Boolean, precision or allocation errors.
+    pub(super) fn write_uniform_run(
+        &mut self,
+        document: &mut String,
+        channel_id: u64,
+        run_ordinal: usize,
+        color: &ColorValue,
+        opacity: f64,
+        outputs: &[&super::RenderOutputLayer],
+    ) -> Result<(), RenderError> {
+        if self.disjoint_circles(outputs)? {
+            writeln!(document, "<g fill-opacity=\"{}\">", color.alpha * opacity)
+                .map_err(|_| err("svg.format", "SVG coverage opacity formatting failed"))?;
+            let geometries: Vec<_> = outputs.iter().map(|output| output.geometry()).collect();
+            self.write_run(document, channel_id, run_ordinal, color, &geometries)?;
+            document.push_str("</g>\n");
+            return Ok(());
+        }
+        if self.coverage_channel != Some(channel_id) {
+            self.coverage_omissions = super::area_raster::AreaOmissionBudget::default();
+            self.coverage_channel = Some(channel_id);
+        }
+        let bands = if let Some(bands) = circle_depth::prepare(self, outputs)? {
+            bands
+        } else {
+            let canvas = CanvasSpec {
+                width: self.width,
+                height: self.height,
+            };
+            let (levels, consumed) = super::area_raster::svg_levels(
+                outputs,
+                &canvas,
+                &mut self.coverage_work,
+                &mut self.coverage_omissions,
+            )
+            .map_err(coverage_error)?;
+            self.edges(consumed)?;
+            let mut groups: Vec<(DepthShapes, usize, usize)> = Vec::new();
+            for (depth, shapes) in levels.into_iter().enumerate() {
+                self.check()?;
+                if let Some((previous, _, end)) = groups.last_mut()
+                    && *previous == shapes
+                {
+                    *end = depth + 1;
+                } else {
+                    groups.try_reserve(1).map_err(|_| {
+                        err("svg.allocation", "coverage interval allocation failed")
+                    })?;
+                    groups.push((shapes, depth, depth + 1));
+                }
+            }
+            groups
+                .into_iter()
+                .map(|(shapes, first, end)| DepthBand {
+                    geometry: if first == 0 {
+                        DepthGeometry::Canonical
+                    } else {
+                        DepthGeometry::Polygons(shapes)
+                    },
+                    first,
+                    end,
+                })
+                .collect()
+        };
+        self.write_depth_bands(
+            document,
+            channel_id,
+            run_ordinal,
+            color,
+            opacity,
+            outputs,
+            bands,
+        )
+    }
+
+    /// Serializes equal-depth intervals once and combines deep fields as full-range weighted means.
+    /// Shallow fields preserve their existing additive paint; deep means apply total alpha once,
+    /// avoiding per-mark sub-byte quantization. A balanced tree retains O(log depth) filter surfaces.
+    /// # Errors
+    /// Returns shared SVG limits, cancellation, allocation, precision or formatting diagnostics.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "coverage bands retain their channel and paint identity"
+    )]
+    fn write_depth_bands(
+        &mut self,
+        document: &mut String,
+        channel_id: u64,
+        run_ordinal: usize,
+        color: &ColorValue,
+        opacity: f64,
+        outputs: &[&super::RenderOutputLayer],
+        bands: Vec<DepthBand>,
+    ) -> Result<(), RenderError> {
+        if bands.is_empty() {
+            return Ok(());
+        }
+        let alpha = color.alpha * opacity;
+        let logarithm = (-alpha).ln_1p();
+        let maximum_depth = bands.last().map_or(0, |band| band.end);
+        let total_alpha = -(maximum_depth as f64 * logarithm).exp_m1();
+        let average = maximum_depth > 4 && bands.len() > 1;
+        let prefix = format!("channel-{channel_id}-coverage-{run_ordinal}");
+        let mut weights = Vec::new();
+        weights
+            .try_reserve_exact(bands.len())
+            .map_err(|_| err("svg.allocation", "coverage weights allocation failed"))?;
+        if bands.len() > 1 {
+            document.push_str("<defs>\n");
+        }
+        for (index, band) in bands.iter().enumerate() {
+            self.check()?;
+            let weight = (band.first as f64 * logarithm).exp()
+                * -((band.end - band.first) as f64 * logarithm).exp_m1();
+            weights.push(weight);
+            let paint_alpha = if average { 1.0 } else { weight };
+            let path_id = format!("{prefix}-depth-{index}");
+            match &band.geometry {
+                DepthGeometry::Canonical => {
+                    let geometries: Vec<_> =
+                        outputs.iter().map(|output| output.geometry()).collect();
+                    self.write_compound(document, &path_id, color, Some(paint_alpha), &geometries)?;
+                }
+                geometry => {
+                    let mut data = String::new();
+                    match geometry {
+                        DepthGeometry::Data(value) => data.push_str(value),
+                        DepthGeometry::Polygons(shapes) => {
+                            for shape in shapes {
+                                for (ring_index, ring) in shape.iter().enumerate() {
+                                    self.edges(ring.len())?;
+                                    append_polygon(
+                                        &mut data,
+                                        ring,
+                                        1.0,
+                                        ring_index != 0,
+                                        self.cancelled,
+                                    )?;
+                                }
+                            }
+                        }
+                        DepthGeometry::Canonical => unreachable!(),
+                    }
+                    writeln!(document, "<path id=\"{path_id}\" d=\"{data}\" fill=\"{}\" fill-opacity=\"{paint_alpha}\" fill-rule=\"nonzero\"/>", color_hex(color))
+                        .map_err(|_| err("svg.format", "SVG coverage path formatting failed"))?;
+                }
+            }
+        }
+        if bands.len() == 1 {
+            return Ok(());
+        }
+        writeln!(document, "<filter id=\"{prefix}-sum\" filterUnits=\"userSpaceOnUse\" primitiveUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" color-interpolation-filters=\"linearRGB\">", self.width, self.height)
+            .map_err(|_| err("svg.format", "SVG coverage filter formatting failed"))?;
+        if average {
+            self.write_coverage_mean(document, &prefix, &weights, 0, weights.len(), 0)?;
+        } else {
+            for index in 0..bands.len() {
+                self.check()?;
+                let result = if index == 0 {
+                    "coverage-sum"
+                } else {
+                    "coverage-term"
+                };
+                self.write_coverage_input(document, &prefix, index, result)?;
+                if index > 0 {
+                    document.push_str("<feComposite in=\"coverage-sum\" in2=\"coverage-term\" operator=\"arithmetic\" k2=\"1\" k3=\"1\" result=\"coverage-sum\"/>\n");
+                }
+            }
+        }
+        let result_opacity = if average { total_alpha } else { 1.0 };
+        writeln!(document, "</filter>\n</defs>\n<g fill-opacity=\"1\" opacity=\"{result_opacity}\" filter=\"url(#{prefix}-sum)\"><use xlink:href=\"#{prefix}-depth-0\"/></g>")
+            .map_err(|_| err("svg.format", "SVG coverage reference formatting failed"))?;
+        Ok(())
+    }
+
+    /// Appends one full-frame depth reference with a caller-owned bounded filter result name.
+    /// # Errors
+    /// Returns cancellation or SVG formatting failure before returning complete bytes.
+    fn write_coverage_input(
+        &self,
+        document: &mut String,
+        prefix: &str,
+        index: usize,
+        result: &str,
+    ) -> Result<(), RenderError> {
+        self.check()?;
+        writeln!(document, "<feImage xlink:href=\"#{prefix}-depth-{index}\" x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" result=\"{result}\"/>", self.width, self.height)
+            .map_err(|_| err("svg.format", "SVG coverage input formatting failed"))
+    }
+
+    /// Writes a balanced normalized mask sum in postorder, reusing one result per live tree depth.
+    /// Each node stays in full alpha range; only the final group applies total physical ink alpha.
+    /// # Errors
+    /// Returns cancellation, invalid numeric weight or formatting diagnostics; recursion is logarithmic.
+    fn write_coverage_mean(
+        &self,
+        document: &mut String,
+        prefix: &str,
+        weights: &[f64],
+        first: usize,
+        end: usize,
+        slot: usize,
+    ) -> Result<(), RenderError> {
+        self.check()?;
+        let result = format!("coverage-mean-{slot}");
+        if end - first == 1 {
+            return self.write_coverage_input(document, prefix, first, &result);
+        }
+        let middle = first + (end - first) / 2;
+        self.write_coverage_mean(document, prefix, weights, first, middle, slot)?;
+        self.write_coverage_mean(document, prefix, weights, middle, end, slot + 1)?;
+        let left: f64 = weights[first..middle].iter().sum();
+        let right: f64 = weights[middle..end].iter().sum();
+        let total = left + right;
+        let (left, right) = if total > 0.0 {
+            (left / total, right / total)
+        } else {
+            (1.0, 0.0)
+        };
+        writeln!(document, "<feComposite in=\"{result}\" in2=\"coverage-mean-{}\" operator=\"arithmetic\" k2=\"{left}\" k3=\"{right}\" result=\"{result}\"/>", slot + 1)
+            .map_err(|_| err("svg.format", "SVG coverage mean formatting failed"))
     }
 
     /// Appends an exact positive circle through four relative quarter arcs.
@@ -1225,6 +1602,63 @@ fn append_segment(
         }
     }
     .map_err(|_| err("svg.format", "SVG segment formatting failed"))
+}
+
+/// Maps checked coverage work into the SVG consumer's existing diagnostic namespace.
+fn coverage_error(error: RenderError) -> RenderError {
+    match error.path() {
+        "evaluation.cancelled" => err("svg.cancelled", "SVG serialization was cancelled"),
+        "raster.limits.flattened_edges" => {
+            err("svg.limits.edges", "SVG coverage edge limit exceeded")
+        }
+        "raster.limits.boolean_operations" => err(
+            "svg.limits.boolean_operations",
+            "SVG coverage Boolean operation limit exceeded",
+        ),
+        _ => error,
+    }
+}
+
+/// Certifies positive-area separation using exact axis sums and outward squared-distance bounds.
+/// Uncertain or nonfinite arithmetic preserves possible overlap and never authorizes a union shortcut.
+fn circles_are_disjoint(a: (Point2, f64), b: (Point2, f64)) -> bool {
+    let (center, radius) = a;
+    let (other, other_radius) = b;
+    let separated_axis = |a: f64, b: f64| {
+        let (high, low) = exact_sum(a.max(b), -a.min(b));
+        let sum = exact_sum(radius, other_radius);
+        high.is_finite() && sum.0.is_finite() && (high > sum.0 || (high == sum.0 && low >= sum.1))
+    };
+    if separated_axis(center.x, other.x) || separated_axis(center.y, other.y) {
+        return true;
+    }
+    let lower_difference = |a: f64, b: f64| {
+        let (high, low) = exact_sum(a.max(b), -a.min(b));
+        if low < 0.0 {
+            high.next_down().max(0.0)
+        } else {
+            high
+        }
+    };
+    let dx = lower_difference(center.x, other.x);
+    let dy = lower_difference(center.y, other.y);
+    let (sum, residual) = exact_sum(radius, other_radius);
+    let upper_radius = if residual > 0.0 { sum.next_up() } else { sum };
+    let lower_squared =
+        ((dx * dx).next_down().max(0.0) + (dy * dy).next_down().max(0.0)).next_down();
+    let upper_squared = (upper_radius * upper_radius).next_up();
+    if !lower_squared.is_finite() || !upper_squared.is_finite() || lower_squared < upper_squared {
+        return false;
+    }
+    true
+}
+
+/// Returns a finite sum and its exact rounding residual for comparison of represented inputs.
+/// Nonfinite intermediates remain visible so conservative geometry proofs can refuse admission.
+fn exact_sum(a: f64, b: f64) -> (f64, f64) {
+    let high = a + b;
+    let z = high - a;
+    (high, (a - (high - z)) + (b - z))
 }
 
 /// Appends one normalized outer or hole polygon with the required NonZero orientation.

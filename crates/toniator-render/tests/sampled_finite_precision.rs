@@ -203,11 +203,11 @@ fn finite_cancellation_has_correct_public_pixels_and_band_parity() {
     }
 }
 
-/// Refuses unsupported common predicate frames and versions only the sampled final-consumer identity.
+/// Refuses unsupported predicate frames and versions both channel-opacity consumers.
 /// # Panics
-/// Panics on silently accepted unsupported signs, changed area identity or mutated canonical authority.
+/// Panics on silently accepted unsupported signs, unversioned channel opacity or mutated authority.
 #[test]
-fn unsupported_frame_errors_and_only_sampled_identity_changes() {
+fn unsupported_frame_errors_preserve_authority_and_version_output_identity() {
     let r = 1e200;
     let scene = scene(geometry(
         vec![
@@ -236,7 +236,7 @@ fn unsupported_frame_errors_and_only_sampled_identity_changes() {
             None,
             RasterAntialiasing::On
         )
-        .contains(":toniator-raster-output-area-v2:")
+        .contains(":toniator-raster-output-channel-plate-area-v3:")
     );
     assert!(
         raster_output_identity(
@@ -245,7 +245,7 @@ fn unsupported_frame_errors_and_only_sampled_identity_changes() {
             None,
             RasterAntialiasing::Off
         )
-        .contains(":toniator-raster-output-sampled-v3:")
+        .contains(":toniator-raster-output-channel-plate-sampled-v4:")
     );
 }
 

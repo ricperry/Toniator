@@ -1,8 +1,6 @@
-//! Editable source-color transfer functions for SVG viewers with sRGB source-over.
-//!
-//! Encoding each live shape as an affine function of linear light lets ordinary
-//! source-over carry the native linear mixture. One inverse transfer restores sRGB.
-//! Geometry, source fill, opacity and painter order remain ordinary editor state.
+//! Optional per-paint transfer helpers. Current source-ink scene validation normalizes all
+//! positive primitive paints to opaque, so whole-channel opacity never requires a transfer.
+//! Original editable geometry and source RGB remain outside these helpers.
 
 use super::{RenderScene, compact_number, linear_to_srgb, srgb_to_linear};
 use std::fmt::Write;
@@ -10,8 +8,8 @@ use std::fmt::Write;
 const MIN_MARKS_PER_DECODER: usize = 256;
 const MAX_DECODERS: usize = 32;
 
-/// Identifies exports needing ordered linear-light transfer. Opaque-only scenes keep
-/// their existing unfiltered precision and cost, including ordinary editable sampled paint.
+/// Detects fractional per-primitive paint independently from whole-channel opacity.
+/// Current source-ink scenes contain only opaque or absent paint and take the unfiltered path.
 /// # Errors
 /// Returns cancellation while inspecting bounded paint chunks before serialization.
 pub(super) fn needs_transfer(
@@ -20,14 +18,17 @@ pub(super) fn needs_transfer(
 ) -> Result<bool, super::RenderError> {
     for layer in &scene.layers {
         join.check()?;
-        if layer.opacity < 1.0 {
-            return Ok(true);
+        if !layer.visible || layer.opacity == 0.0 {
+            continue;
         }
         for output in &layer.outputs {
             if let Some(paints) = &output.primitive_paints {
                 for chunk in paints.chunks(1024) {
                     join.check()?;
-                    if chunk.iter().any(|paint| paint.alpha < 1.0) {
+                    if chunk
+                        .iter()
+                        .any(|paint| paint.alpha > 0.0 && paint.alpha < 1.0)
+                    {
                         return Ok(true);
                     }
                 }
