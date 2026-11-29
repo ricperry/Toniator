@@ -1,6 +1,8 @@
 //! Output-pixel area coverage for canonical AA-on geometry and opaque same-paint unions.
 
 use super::*;
+#[path = "area_union_partition.rs"]
+mod union_partition;
 use crate::GeometryOutputPart;
 use i_overlay::{
     core::checked::{CheckedOverlayControl, CheckedOverlayError, CheckedSplitRegion},
@@ -1346,11 +1348,11 @@ fn area_owned_union(
         .flat_map(|part| part.iter())
         .try_fold(0_usize, |sum, contour| sum.checked_add(contour.len()))
         .ok_or(area_error("raster.area.work", "area edge count overflows"))?;
-    let mut overlay =
+    let overlay =
         area_overlay_builder(adapter, edge_count).unsafe_add_source(&shapes, ShapeType::Subject);
     drop(shapes);
     area_checked_overlay(
-        &mut overlay,
+        overlay,
         OverlayRule::Subject,
         FillRule::NonZero,
         work,
@@ -1392,10 +1394,10 @@ fn area_overlay(
         adapter: adapter.clone(),
         visible,
     });
-    let mut overlay =
+    let overlay =
         area_overlay_builder(adapter, edge_count).unsafe_add_source(shape, ShapeType::Subject);
     area_checked_overlay(
-        &mut overlay,
+        overlay,
         OverlayRule::Subject,
         rule,
         work,
@@ -1448,8 +1450,10 @@ fn checked_overlay_error(error: CheckedOverlayError) -> RenderError {
 ///
 /// # Errors
 /// Returns cancellation, Boolean work exhaustion, precision, or cumulative layer-error diagnostics.
+/// Disposable normalizations and non-refining final calls release solver input/graph storage
+/// before float readback; the optional final-refinement route retains its original input.
 fn area_checked_overlay(
-    overlay: &mut FloatOverlay<AreaPoint, i64>,
+    overlay: FloatOverlay<AreaPoint, i64>,
     overlay_rule: OverlayRule,
     fill_rule: FillRule,
     work: &mut RasterWork<'_>,
@@ -1482,13 +1486,20 @@ fn area_checked_overlay(
     {
         control = control.with_spatial_certificate(*bounds);
     }
-    let result = overlay.overlay_checked(overlay_rule, fill_rule, &mut control);
+    // Only the explicit final-refinement route needs original segments after this call.
+    let mut retained_overlay = None;
+    let result = if work.refine_final_overlay && final_operation {
+        retained_overlay
+            .insert(overlay)
+            .overlay_checked(overlay_rule, fill_rule, &mut control)
+    } else {
+        overlay.into_overlay_checked(overlay_rule, fill_rule, &mut control)
+    };
     work.remaining_boolean_operations -= control.operations();
     let (mut shapes, mut doubled_area) = result.map_err(checked_overlay_error)?;
     work.check()?;
     let mut certificate_scale = AREA_BOOLEAN_SCALE;
-    if work.refine_final_overlay
-        && final_operation
+    if let Some(overlay) = retained_overlay.as_ref()
         && area_split_bound_at_scale(doubled_area, certificate_scale) > MAX_OMITTED_PIXEL_AREA
     {
         let mut refined_control =
@@ -1630,6 +1641,22 @@ fn normalize_owned_and_union(
     omissions: &mut AreaOmissionBudget,
     visible: Option<[f64; 4]>,
 ) -> Result<AreaShapes, RenderError> {
+    let partition = (raw.as_mut().len() >= 65_536).then_some(128.0);
+    normalize_owned_and_union_with_partition(raw, clip, work, omissions, visible, partition)
+}
+
+/// Normalizes each primitive once and selects one final graph or disjoint pixel-cell graphs.
+/// All cells share the original complete-target adapter and cumulative proof/work/refinement ledger.
+/// # Errors
+/// Returns the ordinary normalization, precision, allocation, checked-work or cancellation diagnostics.
+fn normalize_owned_and_union_with_partition(
+    mut raw: impl AsMut<[RawAreaPrimitive]>,
+    clip: Option<[f64; 4]>,
+    work: &mut RasterWork<'_>,
+    omissions: &mut AreaOmissionBudget,
+    visible: Option<[f64; 4]>,
+    partition_step: Option<f64>,
+) -> Result<AreaShapes, RenderError> {
     let raw_slice = raw.as_mut();
     if raw_slice.is_empty() {
         return Ok(Vec::new());
@@ -1654,6 +1681,10 @@ fn normalize_owned_and_union(
     let rect = area_adapter(raw_slice, clip, work)?;
     let mut positive = Vec::new();
     let mut combined = None;
+    let mut partition = match (partition_step, clip.or(visible)) {
+        (Some(step), Some(scope)) if scope[2] > scope[0] && scope[3] > scope[1] => Some(union_partition::PartitionedUnion::new(rect, scope, step, work)?),
+        _ => None,
+    };
     for primitive in raw_slice
         .iter_mut()
         .filter(|primitive| !primitive.shape.is_empty())
@@ -1678,7 +1709,9 @@ fn normalize_owned_and_union(
                 .max(area_perturbation_bound(&shape, work)?);
         }
         omitted.add(bound);
-        if clip.is_some() {
+        if let Some(partition) = &mut partition {
+            partition.add(&normalized, work)?;
+        } else if clip.is_some() {
             let overlay = match combined.take() {
                 Some(overlay) => overlay,
                 None => clipped_area_overlay(rect)?,
@@ -1697,6 +1730,9 @@ fn normalize_owned_and_union(
     drop(raw);
     omissions.record(omitted.value())?;
     work.check()?;
+    if let Some(partition) = partition {
+        return partition.finish(work, omissions, visible);
+    }
     if let Some([left, top, right, bottom]) = clip {
         work.check()?;
         let rectangle = vec![vec![vec![
@@ -1709,9 +1745,9 @@ fn normalize_owned_and_union(
             Some(overlay) => overlay,
             None => clipped_area_overlay(rect)?,
         };
-        let mut overlay = overlay.unsafe_add_source(&rectangle, ShapeType::Clip);
+        let overlay = overlay.unsafe_add_source(&rectangle, ShapeType::Clip);
         area_checked_overlay(
-            &mut overlay,
+            overlay,
             OverlayRule::Intersect,
             FillRule::NonZero,
             work,
@@ -5041,7 +5077,7 @@ mod tests {
             let mut options = OverlayOptions::<f64, i64>::default();
             options.min_output_area = 0.0;
             options.clean_result = false;
-            let mut overlay = FloatOverlay::<AreaPoint, i64>::new_custom(
+            let overlay = FloatOverlay::<AreaPoint, i64>::new_custom(
                 adapter,
                 options,
                 Solver {
@@ -5053,7 +5089,7 @@ mod tests {
             .unsafe_add_source(&unioned, ShapeType::Subject)
             .unsafe_add_source(&rectangle, ShapeType::Clip);
             unioned = area_checked_overlay(
-                &mut overlay,
+                overlay,
                 OverlayRule::Intersect,
                 FillRule::NonZero,
                 work,

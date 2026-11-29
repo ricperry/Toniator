@@ -666,14 +666,15 @@ fn backgrounds_visibility_effective_alpha_and_color_boundaries_are_explicit() {
         "consumer-only background selection never changes the scene identity"
     );
 }
-/// Proves deterministic SVG serialization applies final canvas clipping and linear-to-sRGB paint.
+/// Proves compact SVG retains the exact-radius clipped guard and interior circle with shared paint.
+/// Native pixels also retain the clipped guard's coverage and the interior mark's clear exterior.
 ///
 /// # Panics
 /// Panics if fixture construction, serialization, artifact I/O, or the asserted consumer behavior fails.
 
 #[test]
 fn svg_is_deterministic_clipped_and_uses_linear_to_srgb_color() {
-    let svg = write_svg(&scene(
+    let scene = scene(
         true,
         ColorValue {
             red: 0.0,
@@ -682,12 +683,86 @@ fn svg_is_deterministic_clipped_and_uses_linear_to_srgb_color() {
             alpha: 1.0,
         },
         0.72,
-    ))
-    .expect("SVG serialization");
+    );
+    let svg = write_svg(&scene).expect("SVG serialization");
+    assert_eq!(svg, write_svg(&scene).expect("deterministic SVG"));
     assert!(svg.contains("width=\"10\" height=\"8\" viewBox=\"0 0 10 8\""));
     assert!(svg.contains("<clipPath id=\"canvas-clip\""));
     assert!(svg.contains("fill=\"#00b7ff\" fill-opacity=\"0.72\""));
-    assert_eq!(svg.matches("<circle ").count(), 2);
+    let surface = rasterize_output(
+        &scene,
+        RasterBackground::Transparent,
+        Some(OutputRasterTarget::new(100, 80).unwrap()),
+        RasterAntialiasing::On,
+    )
+    .expect("same canonical scene renders");
+    let alpha = |x: usize, y: usize| surface.pixels()[(y * 100 + x) * 4 + 3];
+    assert!(
+        alpha(0, 40) > 180,
+        "guard coverage survives canvas clipping"
+    );
+    assert!(alpha(50, 40) > 180, "interior mark stays filled");
+    assert_eq!(alpha(20, 40), 0, "clipping does not bridge separate marks");
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/validation/stabilization-20261128/svg-guard");
+    fs::create_dir_all(&output).unwrap();
+    let svg_path = output.join("guard.svg");
+    let png_path = output.join("independent.png");
+    fs::write(&svg_path, &svg).unwrap();
+    let mut command = Command::new("inkscape");
+    command
+        .arg(&svg_path)
+        .args([
+            "--batch-process",
+            "--app-id-tag=toniator-guard-owned",
+            "--export-area-page",
+            "--export-width=100",
+            "--export-height=80",
+        ])
+        .arg(format!("--export-filename={}", png_path.display()))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY");
+    for (variable, folder) in [
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_STATE_HOME", "state"),
+        ("INKSCAPE_PROFILE_DIR", "inkscape"),
+    ] {
+        let path = output.join("profile").join(folder);
+        fs::create_dir_all(&path).unwrap();
+        command.env(variable, path);
+    }
+    command.env(
+        "DBUS_SESSION_BUS_ADDRESS",
+        "unix:path=/nonexistent-toniator-guard-bus",
+    );
+    let result = command.output().expect("independent headless SVG renderer");
+    fs::write(output.join("inkscape.log"), &result.stderr).unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let independent = image::open(png_path).unwrap().to_rgba8();
+    assert_eq!(independent.dimensions(), (100, 80));
+    assert!(independent.get_pixel(0, 40)[3] > 180);
+    assert!(independent.get_pixel(50, 40)[3] > 180);
+    assert_eq!(independent.get_pixel(20, 40)[3], 0);
+    // Analytic clipped radius-one disk plus the full radius-two disk. This
+    // checks area without freezing SVG element choices or numeric spellings.
+    let expected_coverage =
+        (4.0 * std::f64::consts::PI + 0.25_f64.acos() - 0.25 * 0.9375_f64.sqrt()) * 100.0 * 0.72;
+    for pixels in [surface.pixels(), independent.as_raw().as_slice()] {
+        let coverage = pixels
+            .chunks_exact(4)
+            .map(|p| f64::from(p[3]) / 255.0)
+            .sum::<f64>();
+        assert!(
+            (coverage - expected_coverage).abs() < 4.0,
+            "clipped disk coverage {coverage} differs from {expected_coverage}"
+        );
+    }
     assert!(svg.contains("family=family;realization=realization;scene=fnv1a64:"));
 }
 

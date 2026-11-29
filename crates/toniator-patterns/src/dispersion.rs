@@ -4,6 +4,11 @@ use toniator_domain::DispersionLayout;
 #[cfg(test)]
 #[path = "dispersion_cpu_regressions.rs"]
 mod cpu_regressions;
+#[path = "dispersion_nearest.rs"]
+mod nearest;
+#[cfg(test)]
+#[path = "dispersion_packing_tests.rs"]
+mod packing_tests;
 
 /// Produces a complete, bounded layout in document coordinates without tile-local phases.
 /// The sampler already owns channel mapping, alpha, response and cutoff.
@@ -97,7 +102,9 @@ pub(super) fn generate(
     next.resize(width + 2, 0.0);
     let mut parallel_tone = matches!(
         layout,
-        DispersionLayout::RankedBlueNoise | DispersionLayout::Bayer | DispersionLayout::ClusterScreen
+        DispersionLayout::RankedBlueNoise
+            | DispersionLayout::Bayer
+            | DispersionLayout::ClusterScreen
     ) && count >= 262_144
         && width >= 128;
     let mut tone_block = Vec::new();
@@ -504,6 +511,8 @@ fn quadtree(
 
 /// Traces local unoriented artwork tangents with distance-controlled global reseeding.
 /// All tone allocations share the same complete guides; only arc-length ink debt differs.
+/// Size/Blend redistribute local packing only where guide curvature warrants it; mark count,
+/// straight-guide placement and canonical radius response remain authoritative.
 /// Neighbor seeds and a final uncovered-cell sweep replace tile-local frames and phase resets.
 /// # Errors
 /// Returns source, allocation, cancellation or explicit caller population diagnostics.
@@ -598,6 +607,27 @@ fn ribbons(
     // Global 2D quadrature assigns every represented cell to one nearest guide sample.
     // Ink opportunity therefore follows area, including terminated and one-point guides,
     // rather than assuming every curved stream represents exactly one pitch-wide strip.
+    let packed_guides = nearest::PackedNearest::new(&index.points, pitch, cancel)?;
+    // Optional immutable weights cover the same mesh used by both redistribution passes.
+    // Allocation refusal/large fields keep direct sampling; source mapping and f64 reduction stay exact.
+    let mesh_width = usize::try_from(x1 - x0).ok();
+    let mesh_count = mesh_width.and_then(|width| {
+        usize::try_from(y1 - y0)
+            .ok()
+            .and_then(|height| width.checked_mul(height))
+    });
+    let mut cached_weights = if fraction > 0.0 && fraction < 1.0 {
+        mesh_count
+            .filter(|count| *count <= 16 * 1024 * 1024 / std::mem::size_of::<f64>())
+            .and_then(|count| {
+                let mut weights = Vec::new();
+                weights.try_reserve_exact(count).ok()?;
+                weights.resize(count, 0.0);
+                Some(weights)
+            })
+    } else {
+        None
+    };
     let mut mass = Vec::new();
     mass.try_reserve_exact(index.points.len()).map_err(|_| {
         PatternPipelineError::new(
@@ -669,22 +699,29 @@ fn ribbons(
             });
             #[cfg(not(feature = "geometry-compute"))]
             let certified = None;
-            let nearest =
-                certified
-                    .or_else(|| index.nearest(point))
-                    .ok_or(PatternPipelineError::new(
-                        "coverage.dispersion.coverage",
-                        "ribbon coverage left an unrepresented quadrature cell",
-                    ))?;
+            let nearest = certified
+                .or_else(|| {
+                    packed_guides
+                        .as_ref()
+                        .map_or_else(|| index.nearest(point), |packed| packed.nearest(point))
+                })
+                .ok_or(PatternPipelineError::new(
+                    "coverage.dispersion.coverage",
+                    "ribbon coverage left an unrepresented quadrature cell",
+                ))?;
             let q = sample(point)?.clamp(0.0, 1.0);
-            mass[nearest] += 0.25
-                * if fraction == 0.0 {
-                    1.0
-                } else {
-                    q.powf(fraction)
-                };
+            let weight = if fraction == 0.0 {
+                1.0
+            } else {
+                q.powf(fraction)
+            };
+            if let (Some(width), Some(weights)) = (mesh_width, &mut cached_weights) {
+                weights[(y - y0) as usize * width + (x - x0) as usize] = weight;
+            }
+            mass[nearest] += 0.25 * weight;
         }
     }
+    drop(packed_guides);
     let mut out = Vec::new();
     let mut debt = 0.5;
     for path in paths {
@@ -716,6 +753,11 @@ fn ribbons(
             / u32::MAX as f64;
         let mut cursor = 0;
         let mut cumulative = 0.0;
+        let singleton_tangent = if path.len() == 1 {
+            field.tangent(first)
+        } else {
+            (0.0, 0.0)
+        };
         for ordinal in 0..count {
             let target = (ordinal as f64 + phase) * total / count as f64;
             while cursor + 1 < path.len() && cumulative + mass[path[cursor]] < target {
@@ -723,7 +765,7 @@ fn ribbons(
                 cursor += 1;
             }
             let center = index.points[path[cursor]].point;
-            let tangent = field.tangent(center);
+            let tangent = singleton_tangent;
             let before = if cursor > 0 {
                 let p = index.points[path[cursor - 1]].point;
                 Point2::new((p.x + center.x) * 0.5, (p.y + center.y) * 0.5)
@@ -770,7 +812,188 @@ fn ribbons(
             )?;
         }
     }
+    if fraction < 1.0 {
+        relax_ribbon_sites(
+            &mut out,
+            bounds,
+            pitch,
+            &field,
+            fraction,
+            sample,
+            cached_weights.as_deref(),
+            cancel,
+        )?;
+    }
     Ok(out)
+}
+
+/// Redistributes excess local overlap toward empty catchment area without changing population.
+/// Two bounded centroid steps retain source-weighted density, stable site order and the original
+/// nominal cell/radius authority. Curvature controls movement; straight/near-straight guides keep
+/// exact placement and calibration. Each step moves at most one quarter pitch and stays in bounds.
+/// An optional 16MiB immutable source-weight mesh reuses values only at bit-identical query points;
+/// absent/refused/mismatched cache entries retain direct sampling and the original powf operation.
+/// # Errors
+/// Returns allocation, sampling, checked-grid or cancellation diagnostics before publication.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "packing retains explicit geometry, immutable mesh authority and cancellation"
+)]
+fn relax_ribbon_sites(
+    sites: &mut [Point2],
+    bounds: Bounds,
+    pitch: f64,
+    field: &RibbonField,
+    fraction: f64,
+    sample: &dyn Fn(Point2) -> Result<f64, PatternPipelineError>,
+    cached_weights: Option<&[f64]>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), PatternPipelineError> {
+    let first = field.normals.first().copied().unwrap_or((0.0, 0.0));
+    let mut curved = false;
+    for chunk in field.normals.chunks(1024) {
+        if cancel() {
+            return Err(PatternPipelineError::new(
+                "evaluation.cancelled",
+                "ribbon redistribution was cancelled",
+            ));
+        }
+        if chunk
+            .iter()
+            .any(|n| (n.0 - first.0).abs() + (n.1 - first.1).abs() >= 1e-12)
+        {
+            curved = true;
+            break;
+        }
+    }
+    if sites.is_empty() || !curved {
+        return Ok(());
+    }
+    let step = pitch * 0.5;
+    validate_grid_coordinates(bounds, step)?;
+    let (x0, x1) = (
+        (bounds.min.x / step).floor() as i64,
+        (bounds.max.x / step).ceil() as i64,
+    );
+    let (y0, y1) = (
+        (bounds.min.y / step).floor() as i64,
+        (bounds.max.y / step).ceil() as i64,
+    );
+    let mut sums = Vec::new();
+    sums.try_reserve_exact(sites.len()).map_err(|_| {
+        PatternPipelineError::new(
+            "coverage.dispersion.allocation",
+            "ribbon catchment allocation failed",
+        )
+    })?;
+    sums.resize(sites.len(), (0.0, 0.0, 0.0));
+    for _ in 0..2 {
+        let packed = nearest::PackedNearest::new(sites, pitch, cancel)?;
+        let fallback = if packed.is_none() {
+            let mut owners = RibbonIndex {
+                pitch,
+                points: Vec::new(),
+                cells: HashMap::new(),
+            };
+            for (ordinal, point) in sites.iter().enumerate() {
+                if ordinal.is_multiple_of(1024) && cancel() {
+                    return Err(PatternPipelineError::new(
+                        "evaluation.cancelled",
+                        "ribbon redistribution was cancelled",
+                    ));
+                }
+                owners.insert(*point, ordinal, 0)?;
+            }
+            Some(owners)
+        } else {
+            None
+        };
+        sums.fill((0.0, 0.0, 0.0));
+        for y in y0..y1 {
+            if cancel() {
+                return Err(PatternPipelineError::new(
+                    "evaluation.cancelled",
+                    "ribbon redistribution was cancelled",
+                ));
+            }
+            for x in x0..x1 {
+                if ((x - x0) as u64).is_multiple_of(1024) && cancel() {
+                    return Err(PatternPipelineError::new(
+                        "evaluation.cancelled",
+                        "ribbon redistribution was cancelled",
+                    ));
+                }
+                let point = Point2::new((x as f64 + 0.5) * step, (y as f64 + 0.5) * step);
+                if !bounds.contains(point) {
+                    continue;
+                }
+                let cached = cached_weights.and_then(|weights| {
+                    let original = Point2::new(
+                        (x as f64 + 0.5) * pitch * 0.5,
+                        (y as f64 + 0.5) * pitch * 0.5,
+                    );
+                    if original.x.to_bits() != point.x.to_bits()
+                        || original.y.to_bits() != point.y.to_bits()
+                    {
+                        return None;
+                    }
+                    weights
+                        .get((y - y0) as usize * (x1 - x0) as usize + (x - x0) as usize)
+                        .copied()
+                });
+                // Zero mass cannot change any centroid sum; the accepted cache already
+                // owns source validation, so this avoids an unnecessary nearest query.
+                if fraction > 0.0 && cached == Some(0.0) {
+                    continue;
+                }
+                if let Some(owner) = packed.as_ref().map_or_else(
+                    || fallback.as_ref().and_then(|owners| owners.nearest(point)),
+                    |packed| packed.nearest(point),
+                ) {
+                    let mass = if fraction == 0.0 {
+                        1.0
+                    } else if let Some(weight) = cached {
+                        weight
+                    } else {
+                        sample(point)?.clamp(0.0, 1.0).powf(fraction)
+                    };
+                    sums[owner].0 += mass;
+                    sums[owner].1 += mass * point.x;
+                    sums[owner].2 += mass * point.y;
+                }
+            }
+        }
+        drop(packed);
+        drop(fallback);
+        for (ordinal, point) in sites.iter_mut().enumerate() {
+            if ordinal.is_multiple_of(1024) && cancel() {
+                return Err(PatternPipelineError::new(
+                    "evaluation.cancelled",
+                    "ribbon redistribution was cancelled",
+                ));
+            }
+            let (mass, x, y) = sums[ordinal];
+            if mass == 0.0 {
+                continue;
+            }
+            let tangent = field.tangent(*point);
+            let mut variation = 0.0_f64;
+            for (dx, dy) in [(-0.5, 0.0), (0.5, 0.0), (0.0, -0.5), (0.0, 0.5)] {
+                let local = field.tangent(Point2::new(point.x + dx * pitch, point.y + dy * pitch));
+                variation = variation.max((tangent.0 * local.1 - tangent.1 * local.0).abs());
+            }
+            if variation < 1e-12 {
+                continue;
+            }
+            let influence = (variation / 0.05).min(1.0);
+            let dx = x / mass - point.x;
+            let dy = y / mass - point.y;
+            let scale = (pitch * 0.25 / dx.hypot(dy).max(f64::MIN_POSITIVE)).min(1.0) * influence;
+            point.x = (point.x + dx * scale).clamp(bounds.min.x, bounds.max.x);
+            point.y = (point.y + dy * scale).clamp(bounds.min.y, bounds.max.y);
+        }
+    }
+    Ok(())
 }
 
 /// Smooth unoriented normal samples retain original channel guidance across all tone modes.

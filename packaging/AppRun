@@ -5,6 +5,9 @@ export APPDIR
 export PATH="$APPDIR/usr/bin:$PATH"
 export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas"
+# Use the bundled parser's matching SDK config while retaining its host/XDG font directories.
+export FONTCONFIG_PATH="$APPDIR/usr/etc/fonts"
+export FONTCONFIG_FILE="$FONTCONFIG_PATH/fonts.conf"
 # Relocate image-loader definitions without changing the user's XDG data home.
 toniator_loader_root=$(mktemp -d "${TMPDIR:-/tmp}/toniator-loaders.XXXXXXXX")
 trap 'rm -rf -- "$toniator_loader_root"' EXIT HUP INT TERM

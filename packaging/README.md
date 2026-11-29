@@ -1,7 +1,7 @@
 # Toniator desktop packages
 
 Download the x86_64 AppImage or Flatpak from the
-[0.4.7 prerelease](https://github.com/ricperry/Toniator/releases/tag/v0.4.7).
+[0.4.8 prerelease](https://github.com/ricperry/Toniator/releases/tag/v0.4.8).
 Both include the GUI and headless CLI. Packages, checksums, and build provenance
 are release attachments; `dist/` is a local output directory, not tracked source.
 
@@ -10,26 +10,26 @@ are release attachments; `dist/` is a local output directory, not tracked source
 ### AppImage
 
 ```sh
-chmod +x Toniator-0.4.7-x86_64.AppImage
-./Toniator-0.4.7-x86_64.AppImage
+chmod +x Toniator-0.4.8-x86_64.AppImage
+./Toniator-0.4.8-x86_64.AppImage
 ```
 
 If FUSE mounting is unavailable:
 
 ```sh
-APPIMAGE_EXTRACT_AND_RUN=1 ./Toniator-0.4.7-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./Toniator-0.4.8-x86_64.AppImage
 ```
 
 Use `--cli --help` to invoke the bundled CLI. The AppImage bundles GTK,
 dependent libraries, image loaders, icons, and schemas. Host glibc and graphics
 drivers remain system-provided. Check the attached `build-info.json` for the
-AppImage's recorded minimum glibc version. Fedora 44/Wayland is the tested
+AppImage's recorded minimum glibc version. Fedora 45/Wayland is the tested
 development environment; broad distribution compatibility is not established.
 
 ### Flatpak
 
 ```sh
-flatpak install --user ./Toniator-0.4.7-x86_64.flatpak
+flatpak install --user ./Toniator-0.4.8-x86_64.flatpak
 flatpak run io.github.ricperry.Toniator
 ```
 
@@ -78,7 +78,7 @@ do not establish exhaustive GNOME/Mutter or production-portal behavior. See
 
 ## Rebuild locally
 
-Prerequisites: Python 3, Flatpak, GNOME SDK and Platform 50, Rust/rustup 1.94+,
+Prerequisites: Python 3.11+, Flatpak, GNOME SDK and Platform 50, Rust/rustup 1.94+,
 Cargo registry and git dependencies cached for Cargo.lock, binutils, tar, and network access for
 pinned packaging tools and media source downloads. The SDK provides GTK,
 dav1d, and blueprint-compiler. The scripts do not install apps or dependencies.
@@ -87,9 +87,17 @@ dav1d, and blueprint-compiler. The scripts do not install apps or dependencies.
 flatpak install flathub org.gnome.Sdk//50 org.gnome.Platform//50
 cargo fetch --locked
 python packaging/media.py
-python packaging/build.py
+python packaging/build.py --require-clean --jobs 2
 python packaging/appimage.py
 ```
+
+`appimage.py` pins the AppImage type-2 runtime to upstream release **20251108**
+and verifies its SHA256 and ELF header. It reuses the verified build cache, or an
+explicit `--runtime-file /path/to/runtime-x86_64-20251108`; appimagetool receives
+that exact file rather than downloading an unpinned continuous runtime. The
+AppImage bundles the SDK fontconfig configuration alongside its matching parser,
+with Flatpak-only `/run/host` reset snippets excluded. AppRun selects that config
+while retaining normal host and XDG/user font discovery.
 
 `media.py` verifies pinned FFmpeg, SVT-AV1, dav1d, and libvpx sources, then builds
 private software media tools. A subsequent unchanged recipe can reuse those
@@ -117,9 +125,9 @@ use Accurate CPU fallback. `appimage.py` bundles those SDK-built
 binaries and libraries using checksum-pinned appimagetool. Previous staging directories
 are retained under `target/packaging/`.
 
-Outputs: `dist/Toniator-0.4.7-x86_64.AppImage`,
-`dist/Toniator-0.4.7-x86_64.flatpak`, `dist/build-info.json`, and `dist/SHA256SUMS`.
-Build provenance records the source commit, runtime/SDK identities, and icon
+Outputs: `dist/Toniator-0.4.8-x86_64.AppImage`,
+`dist/Toniator-0.4.8-x86_64.flatpak`, `dist/build-info.json`, and `dist/SHA256SUMS`.
+Build provenance records the clean source commit/tree, bounded Cargo jobs, runtime/SDK identities, and icon
 hashes. This is a repeatable procedure, not a bit-for-bit reproducibility claim.
 Follow [release instructions](../docs/RELEASING.md) to publish.
 

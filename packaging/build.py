@@ -12,10 +12,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / 'target/packaging'
 DIST = ROOT / 'dist'
+VERSION = tomllib.loads((ROOT / 'crates/toniator-app/Cargo.toml').read_text())['package']['version']
 APP_ID = 'io.github.ricperry.Toniator'
 SDK = 'org.gnome.Sdk'
 RUNTIME = 'org.gnome.Platform'
@@ -39,7 +41,7 @@ def install(source, destination):
     shutil.copy2(source, destination)
 
 
-def sdk_build():
+def sdk_build(jobs=2):
     """Compile both release binaries inside the SDK using the installed Rust toolchain/cache."""
     toolchain = Path(output('rustup', 'which', 'cargo')).parent
     cargo_home = Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo'))
@@ -52,7 +54,7 @@ def sdk_build():
         '--env=TONIATOR_PACKAGED_MEDIA=1',
         f'--env=CARGO_TARGET_DIR={WORK / "cargo"}', build,
         toolchain / 'cargo', 'build', '--manifest-path', ROOT / 'Cargo.toml',
-        '--release', '--locked', '--offline', '-p', 'toniator-app', '-p', 'toniator-cli')
+        '--release', '--locked', '--offline', '-j', str(jobs), '-p', 'toniator-app', '-p', 'toniator-cli')
     return build
 
 
@@ -102,7 +104,7 @@ def flatpak_bundle():
     run('flatpak', 'build-finish', '--command=toniator-app', '--socket=wayland',
         '--socket=fallback-x11', '--share=ipc', '--device=dri', build)
     run('flatpak', 'build-export', '--disable-sandbox', WORK / 'repo', build, 'stable')
-    bundle = DIST / 'Toniator-0.4.7-x86_64.flatpak'
+    bundle = DIST / f'Toniator-{VERSION}-x86_64.flatpak'
     temporary = DIST / ('.Toniator-' + str(time.time_ns()) + '.flatpak')
     run('flatpak', 'build-bundle', WORK / 'repo', temporary, APP_ID, 'stable',
         '--runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo')
@@ -114,18 +116,27 @@ def main():
     """Build the requested local format and record exact artifact/source/runtime provenance."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--skip-build', action='store_true', help='Reuse this packaging directory’s SDK binaries')
+    parser.add_argument('--jobs', type=int, default=2, help='bounded Cargo build jobs (1–4)')
+    parser.add_argument('--require-clean', action='store_true', help='refuse uncommitted release inputs')
     args = parser.parse_args()
+    if not 1 <= args.jobs <= 4:
+        parser.error('--jobs must be between 1 and 4')
+    source_status = output('git', 'status', '--porcelain', '--untracked-files=normal')
+    if args.require_clean and source_status:
+        raise SystemExit('Release builds require a clean exact source checkout.')
     if output('uname', '-m') != 'x86_64':
         raise SystemExit('This initial packaging recipe supports x86_64 only.')
     WORK.mkdir(parents=True, exist_ok=True)
     DIST.mkdir(exist_ok=True)
     if not args.skip_build:
-        sdk_build()
+        sdk_build(args.jobs)
     bundle = flatpak_bundle()
-    record = {'version': '0.4.7', 'app_id': APP_ID,
+    record = {'version': VERSION, 'app_id': APP_ID,
+              'source_tree': output('git', 'rev-parse', 'HEAD^{tree}'),
+              'source_clean': not source_status,
+              'build_jobs': args.jobs,
               'base_commit': output('git', 'rev-parse', 'HEAD'),
-              'packaging_diff': output('git', 'diff', '--', 'crates/toniator-app/src/main.rs',
-                                        'crates/toniator-app/src/main_view_state.rs'),
+              'packaging_diff': output('git', 'diff', 'HEAD', '--'),
               'rust': output('rustc', '--version'),
               'sdk_commit': output('flatpak', 'info', '--show-commit', SDK + '//' + BRANCH),
               'runtime_commit': output('flatpak', 'info', '--show-commit', RUNTIME + '//' + BRANCH),

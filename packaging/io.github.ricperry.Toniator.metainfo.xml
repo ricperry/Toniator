@@ -4,7 +4,7 @@
   <name>Toniator</name>
   <summary>Create halftone and pattern artwork</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-only</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <developer id="com.sbdd"><name>Silent But Digital</name></developer>
   <description>
     <p>Toniator transforms source images into RGB and CMYK pattern artwork.
@@ -19,6 +19,7 @@
   <url type="homepage">https://github.com/ricperry/Toniator</url>
   <url type="bugtracker">https://github.com/ricperry/Toniator/issues</url>
   <releases>
+    <release version="0.4.8" type="development" date="2026-11-28"/>
     <release version="0.4.7" type="development" date="2026-11-18"/>
     <release version="0.4.6" type="development" date="2026-10-20"/>
     <release version="0.4.5" type="development" date="2026-10-18"/>

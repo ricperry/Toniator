@@ -96,7 +96,7 @@ fn reference_normalize_and_union(
         let mut options = OverlayOptions::<f64, i64>::default();
         options.min_output_area = 0.0;
         options.clean_result = false;
-        let mut overlay = FloatOverlay::<AreaPoint, i64>::new_custom(
+        let overlay = FloatOverlay::<AreaPoint, i64>::new_custom(
             adapter,
             options,
             Solver {
@@ -108,7 +108,7 @@ fn reference_normalize_and_union(
         .unsafe_add_source(&positive, ShapeType::Subject)
         .unsafe_add_source(&rectangle, ShapeType::Clip);
         area_checked_overlay(
-            &mut overlay,
+            overlay,
             OverlayRule::Intersect,
             FillRule::NonZero,
             work,

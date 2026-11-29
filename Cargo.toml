@@ -17,7 +17,7 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 rust-version = "1.94"
-license = "GPL-3.0-only"
+license = "GPL-3.0-or-later"
 
 # Keep ordinary `cargo run` responsive for canonical evaluation while retaining dev assertions and debug info.
 [profile.dev]

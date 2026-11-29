@@ -4,6 +4,7 @@ use gtk::prelude::*;
 
 /// Presents application identity, artist guidance, support links, and the distributed license.
 ///
+/// Version, license identifier and repository links come from this app's Cargo metadata.
 /// Links open only on activation through GTK's URI handler. Closing this modal window leaves
 /// the parent document untouched. A missing icon decode simply omits the decorative image.
 /// Collapsed license content stays invisible and outside native keyboard traversal.
@@ -43,24 +44,21 @@ pub fn present(parent: &gtk::Window) {
     ));
     content.append(&text("Turn your artwork into halftones made from dots, lines, curves, and shapes. Export PNG images or editable SVG artwork.", false));
     content.append(&text(
-        "Created by Richard Perry · GPL-3.0-only · No warranty",
+        &format!(
+            "Created by Richard Perry · {} · No warranty",
+            env!("CARGO_PKG_LICENSE")
+        ),
         false,
     ));
     content.append(&text("Get started", true));
     content.append(&text("Open artwork, choose a Pattern, then adjust its size and appearance. A Pattern describes the shapes and their arrangement. A Preset saves your design settings; a project also keeps your source artwork.", false));
+    let repository = env!("CARGO_PKG_REPOSITORY");
+    let guide = format!("{repository}#make-your-first-artwork");
+    let issues = format!("{repository}/issues");
     for (label, uri) in [
-        (
-            "User guide and examples",
-            "https://github.com/ricperry/Toniator#make-your-first-artwork",
-        ),
-        (
-            "Report a problem or request a feature",
-            "https://github.com/ricperry/Toniator/issues",
-        ),
-        (
-            "Source code and downloads",
-            "https://github.com/ricperry/Toniator",
-        ),
+        ("User guide and examples", guide.as_str()),
+        ("Report a problem or request a feature", issues.as_str()),
+        ("GitHub · Source code and downloads", repository),
     ] {
         let link = gtk::LinkButton::with_label(uri, label);
         link.set_halign(gtk::Align::Start);
@@ -68,7 +66,7 @@ pub fn present(parent: &gtk::Window) {
     }
     content.append(&text("When reporting a problem, include the version above, your Linux distribution, how you installed Toniator, and the steps that caused it. Attach sample artwork only if you are comfortable sharing it publicly.", false));
     content.append(&text("Credits and license", true));
-    content.append(&text("Created by Richard Perry. Free software under the GNU General Public License, version 3 only (GPL-3.0-only). Distributed without warranty.", false));
+    content.append(&text("Created by Richard Perry. Free software under the GNU General Public License, version 3 or later (GPL-3.0-or-later). Distributed without warranty.", false));
     let license = gtk::Expander::builder()
         .label("Read the GNU GPL version 3")
         .build();
@@ -89,10 +87,9 @@ pub fn present(parent: &gtk::Window) {
         .sync_create()
         .build();
     content.append(&license);
-    let notices = gtk::LinkButton::with_label(
-        "https://github.com/ricperry/Toniator/blob/main/packaging/MEDIA-NOTICES.md",
-        "Bundled media tools and license notices",
-    );
+    let notices_uri = format!("{repository}/blob/main/packaging/MEDIA-NOTICES.md");
+    let notices =
+        gtk::LinkButton::with_label(&notices_uri, "Bundled media tools and license notices");
     notices.set_halign(gtk::Align::Start);
     content.append(&notices);
     let close = gtk::Button::with_label("Close");

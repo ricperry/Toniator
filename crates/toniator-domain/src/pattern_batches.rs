@@ -470,6 +470,8 @@ impl Document {
     /// Applies one recipe decision to every compatible effective definition as a single configuration.
     /// Each target starts from its own recipe. Surviving output IDs, resource aliases, channel deltas
     /// and compatible End values remain authoritative; only unavailable intent is pruned.
+    /// Saved measurements survive only while their exact structural binding remains compatible;
+    /// private authoring remains valid without a measurement until guarded Apply prepares one.
     ///
     /// # Errors
     /// Returns source-edit, allocation or complete-document validation diagnostics without mutation.
@@ -579,6 +581,7 @@ impl Document {
                 candidate.prune_incompatible_channel_pattern_deltas(channel);
             }
         }
+        candidate.retain_compatible_saved_assignments();
         temporal::reconcile_end_after_pattern_structure(self, &mut candidate)?;
         candidate.validate()?;
         Ok(DocumentConfiguration::capture(&candidate))
@@ -1048,6 +1051,56 @@ fn authored_edit_resource(
 mod tests {
     use super::*;
 
+    /// Allows private editable-guide preparation by pruning only structurally stale measurements.
+    /// The original measured document and its source/canvas remain unchanged; Undo restores exact
+    /// saved authority and Apply still requires fresh calibration for the prepared structure.
+    /// # Panics
+    /// Panics if current measured fixtures cannot edit privately or history/calibration authority drifts.
+    #[test]
+    fn editable_guides_prune_stale_measurements_and_undo_restores_authority() {
+        let before = Document::new_default_document(
+            CanvasSpec {
+                width: 64.0,
+                height: 48.0,
+            },
+            SourceReference::Unassigned,
+        )
+        .unwrap();
+        before.require_saved_calibration_authority().unwrap();
+        let unchanged = before
+            .edit_all_pattern_recipe_configuration(&PatternRecipeEdit::OutputKind {
+                output: 0,
+                kind: PatternRecipeOutputKind::Marks,
+            })
+            .unwrap();
+        assert_eq!(
+            unchanged.bind(&before).unwrap(),
+            before,
+            "compatible measurements survive a no-op"
+        );
+        let configuration = before
+            .edit_all_pattern_recipe_configuration(&PatternRecipeEdit::EditableGuides(
+                before.canvas().clone(),
+            ))
+            .unwrap();
+        let prepared = configuration.bind(&before).unwrap();
+        assert_eq!(prepared.source(), before.source());
+        assert_eq!(prepared.canvas(), before.canvas());
+        assert!(prepared.saved_calibrations().is_empty());
+        assert!(prepared.baseline_saved_calibration().unwrap().is_none());
+        assert!(prepared.require_saved_calibration_authority().is_err());
+        before.require_saved_calibration_authority().unwrap();
+        let mut history = DocumentHistory::new(DocumentSession::new(before.clone()).unwrap());
+        history
+            .apply_document_configuration(&before, history.revision(), &configuration)
+            .unwrap();
+        assert_eq!(history.document(), &prepared);
+        history.undo().unwrap();
+        assert_eq!(history.document(), &before);
+        history.redo().unwrap();
+        assert_eq!(history.document(), &prepared);
+    }
+
     /// Keeps an unlinked ALL base editable while assigning each active independent copy.
     ///
     /// # Panics
@@ -1226,9 +1279,7 @@ mod tests {
         )
         .unwrap();
         let mut history = DocumentHistory::new(DocumentSession::new(document).unwrap());
-        let recipe = PatternDefinitionRecipe::starter_for_family(PatternRecipeFamilyKind::Guides)
-            .with_appended_construction_kind(PatternRecipeConstructionKind::Connections)
-            .unwrap();
+        let recipe = PatternDefinitionRecipe::starter_for_family(PatternRecipeFamilyKind::Guides);
         history
             .apply(&DocumentCommand::ReplaceDocumentPatternDefinitionRecipe {
                 base: history.document().pattern_settings().clone(),
@@ -1470,61 +1521,53 @@ mod tests {
         }
     }
 
-    /// Moves a compatible output relative to its neighbor across copies and removes only that slot.
+    /// Checks that ALL cannot remove or reorder the only drawing across independent channels.
     ///
     /// # Panics
-    /// Panics if output order, unrelated End fields or surviving identities are lost.
+    /// Panics if an invalid edit publishes, a no-op changes channel intent, or End cannot render.
     #[test]
-    fn output_order_and_removal_fanout_keep_surviving_intent() {
-        let mut history = independent_guides();
-        let base = history
-            .document()
-            .bundle(history.document().pattern_settings.definition_id)
-            .unwrap()
-            .clone();
-        let configuration = history
-            .document()
-            .edit_all_pattern_bundle_configuration(
-                &base,
-                &PatternDefinitionBundleEdit::MoveOutputLayer {
-                    output_layer_id: base.definition.output_layers[0].id,
-                    painter_index: 1,
-                },
-            )
+    fn sole_drawing_fanout_preserves_channels_and_end() {
+        let history = independent_guides();
+        let before = history.document();
+        let base = before
+            .bundle(before.pattern_settings.definition_id)
             .unwrap();
-        publish(&mut history, configuration);
-        for channel in history.document().channel_ids() {
-            let id = history
-                .document()
-                .effective_channel_pattern(channel)
-                .unwrap()
-                .definition_id;
-            assert_eq!(
-                output_kind(&history.document().definition(id).unwrap().output_layers[0]),
-                1
-            );
-        }
-        let before = history.document().clone();
-        let configuration = before
-            .edit_all_pattern_recipe_configuration(&PatternRecipeEdit::RemoveOutput(0))
-            .unwrap();
-        publish(&mut history, configuration);
+        let move_to = |painter_index| PatternDefinitionBundleEdit::MoveOutputLayer {
+            output_layer_id: base.definition.output_layers[0].id,
+            painter_index,
+        };
+        assert_eq!(
+            before
+                .edit_all_pattern_bundle_configuration(base, &move_to(0))
+                .unwrap(),
+            DocumentConfiguration::capture(before),
+        );
+        assert_eq!(
+            before
+                .edit_all_pattern_bundle_configuration(base, &move_to(1))
+                .unwrap_err()
+                .path(),
+            "pattern.bundle.output_order.painter_index",
+        );
+        assert_eq!(
+            before
+                .edit_all_pattern_recipe_configuration(&PatternRecipeEdit::RemoveOutput(0))
+                .unwrap_err()
+                .path(),
+            "preset.recipe.output_kind.cardinality",
+        );
+        let frame = before.materialize_frame(2).unwrap();
+        frame.validate().unwrap();
         for channel in before.channel_ids() {
             let id = before
                 .effective_channel_pattern(channel)
                 .unwrap()
                 .definition_id;
             assert_eq!(
-                history.document().definition(id).unwrap().output_layers[0].id,
-                before.definition(id).unwrap().output_layers[1].id
+                frame.document().definition(id).unwrap().output_layers,
+                before.definition(id).unwrap().output_layers
             );
         }
-        history
-            .document()
-            .materialize_frame(2)
-            .unwrap()
-            .validate()
-            .unwrap();
     }
 
     /// Assigns a changed nested curve across independent copies without touching other guide slots.

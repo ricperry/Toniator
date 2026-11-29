@@ -158,6 +158,157 @@ Platform 50 tree pass; Platform memory/guard counters are excluded because its
 process moved outside the outer monitor scope. No new installable-package,
 bundled-media, other-hardware or energy claim follows from these checks.
 
+## 2026-11-28: dense CPU stabilization
+
+Large final opaque runs now use disjoint output-pixel cells for the final Boolean
+graph, with one complete-target integer adapter and one cumulative precision,
+work, refinement and cancellation ledger. Every primitive is normalized once;
+all potentially intersecting inputs enter each cell. The unchanged area consumer
+integrates the closed disjoint fills. Canonical geometry, calibration, authored
+density, four weighted Lloyd iterations and smaller-job behavior remain intact.
+
+| Native vector Feature 0.1, 900×620 | Matched baseline | Current |
+| --- | ---: | ---: |
+| Cold evaluator | 77.3576 s | 66.2531 s |
+| Cache-warm evaluator | 6.227 ms | 7.103 ms |
+| Peak cgroup memory | 5.31136 GiB | 2.17472 GiB |
+| Raster stage | about 55 s | 42.1465 s |
+| Per-channel sites | 542,680 | 542,680 |
+
+Cold time falls 14.35% and peak memory 59.1%. Both complete cold/warm PNG files
+are byte-identical to baseline. The earlier disposable-overlay lifetime step
+alone measured 5.05272 GiB / 77.0915 s; it remains part of this implementation.
+These are paired single-process observations, not a latency distribution.
+
+| Native raster Feature 0.2, 1024×1024 | Matched baseline | Current |
+| --- | ---: | ---: |
+| Cold evaluator | 27.5374 s | 20.1708 s |
+| Peak cgroup memory | 3.71648 GiB | 1.18303 GiB |
+| Per-channel sites | 255,876 | 255,876 |
+
+The independently paired raster workload reduces cold time 26.75% and peak
+memory 68.17%; all four baseline/current cold/warm PNGs are byte-identical.
+Neither source changes geometry, population or accepted calibration.
+
+Actual private GTK opens the same project under a 6 GiB no-swap cap at a
+1140×855 Fit target. Peak memory falls 4.96 → 2.249 GiB; its 950×720 preview crop
+is byte-identical. First accepted-revision observations are 78.31 / 69.34 seconds,
+with concurrent package compilation noted. An earlier disposable GUI process was
+OOM-killed at that cap. This establishes current memory headroom in that
+configuration, not a universal memory ceiling. Fine native latency remains open.
+A separate physical-style input check replaces an in-flight Feature size 0.2
+request with 1; only the latest revision is accepted and initial/final regions
+are byte-identical. Million-edge checked Boolean and genuine fresh calibration
+return about 13.9 ms after a 50 ms Boolean token and 0.18 ms after a 20-second
+fresh-calibration token, without partial publication. The latter trace has completed
+51 logical fitting probes, beyond initial family setup. These are distinct phase
+observations; synchronous graph phases remain and no worst-case bound is claimed.
+
+The revised Tangent Size/Blend packing improves all twelve artwork local32
+coverage errors by 0.79–2.15 percentage points. It keeps population, radius
+response and straight-guide placement; genuine fresh calibration reproduces the
+original numeric profiles exactly. The user prefers the revised look. Optional
+bounded row-major lookup/stencil tables, exact repeated mesh weights, zero-weight
+query omission and singleton tangent reuse preserve that look exactly while
+recovering its original runtime cost. Sparse/large/allocation-refused acceleration
+uses the original lookup/sampler. No approximation or source-tone change is used.
+
+| Six rotated cold CLI trials | Original | Revised before optimization | Exact optimized |
+| --- | ---: | ---: | ---: |
+| Raster Cyan Size | 0.7643 s | 0.8191 s | 0.7709 s |
+| Vector Cyan Blend | 0.5640 s | 0.6080 s | 0.5592 s |
+
+The optimized differences versus original are +6.6 ms (+0.86%) and −4.8 ms
+(−0.84%); opposite small medians support comparable runtime on these fixtures.
+All approved/optimized PNG files and all twelve canonical position/radius/order
+captures match exactly. These consumer timings do not claim faster fresh fitting.
+
+Profiling identifies checked Boolean fill, active-tree insertion, contour
+extraction and sorting as principal dense raster costs. The five-call ribbon
+profile has zero lost samples and about 9.8% leaf CPU in nearest queries; caller
+unwinding is incomplete, so that share is not attributed wholly to redistribution.
+The rejected checked parallel-sort pilot gives 73.383 s / 7.339 GiB; four workers
+give 71.679 s / 6.923 GiB. The extra 30–38% memory is not a sensible default.
+Earlier convex-normalization pilots for the final native raster also fail to
+establish sufficient benefit; the later repeated calibration consumer below is
+a different measured workload.
+
+Fresh Poisson/Lloyd calibration now avoids per-primitive Boolean reconstruction
+when the already-quantized contour proves simple and strictly convex: same-sign
+turns and exactly one edge-direction revolution. Repeated integer vertices are
+ignored read-only and removed only on success; stars, repeated laps, holes,
+collinearity, nonconvexity and arithmetic overflow retain the original solver.
+Flattening, fixed integer frame, input-vertex accounting, complete final union,
+measurement caching, adaptive fitting and all strict validation gates stay intact.
+Fourteen current vector-consumer tests include actual flattened circles at both
+precisions, original-solver boundaries, all seven-point permutations, arbitrary
+shape fallback, clipping, limits and cancellation.
+
+A matched four-core/Rayon-4 original true fit takes **79.555 seconds**; two
+frozen-candidate repeats take **69.538 / 72.168 seconds**, 9.29–12.59% lower
+(mean 70.853 seconds, 10.94% lower). Both return the exact accepted SavedCalibration.
+Peak owned memory is 499.85 MiB original and 500.50 / 501.62 MiB candidate,
+effectively unchanged. These are complete public producer calls on the same saved
+Poisson/Lloyd recipe, with matching app-feature builds and guards; one matched
+baseline and two candidate observations are not a latency distribution. This
+removes repeated normalization work; the final exact occupancy union remains
+expensive. No approximation, profile/schema revision or density reduction is used.
+Final libc 0.2.190 Size/Blend true fits also reproduce accepted profiles exactly;
+their concurrent qualification clocks are not comparative speed evidence.
+
+Observed private GNOME workflows on the final shipped candidates are separate
+from that matched benchmark:
+
+| Real named-Red workflow | AppImage | Flatpak |
+| --- | ---: | ---: |
+| Explicit fresh Recalibrate | 74.11 s | 77.10 s |
+| Cancel acknowledgement / retained marked draft | 0.456 s | 0.481 s |
+| Apply reusing completed measured result | 0.45 s | 0.48 s |
+| Ordinary Wizard Apply, Lloyd steps 4→3 | 76.78 s | 75.86 s |
+
+Both packages retain readable progress and completion messages despite late
+previews. Recalibrate restores the exact accepted Red artifact and Apply/save/
+cold reopen preserve every other channel and ALL baseline. Ordinary Wizard
+Apply creates one Red-only three-step binding with a 125-point saved calibration;
+other bindings stay exact. These are observed package workflows, not paired
+speedup estimates or worst-case responsiveness bounds.
+
+The initial profiled baseline took 84.891 seconds and 703.3 MiB including profiler
+overhead. Its roughly 10k zero-loss samples identify Boolean fill 13.59%, tree
+insertion 9.50%, quicksort 8.96%, crossing 8.51%, graph links 4.05% and contour
+extraction 3.83%. That profile motivates the exact normalization change; it is not
+an unprofiled before/after comparison. Local `calibration-convex/` preserves the
+matched controls, probes and current tests; `calibration-profile/` preserves the
+initial diagnostic profile.
+
+Editable translucent SourceColorAlpha SVG distributes live shapes over at most
+32 identical decoder definitions. Consecutive batch size is
+max(256, ceil(primitive_count / 32)); the original fill, geometry, opacity and
+painter order remain live. Matched actual packaged vector exports take Inkscape
+22.938 → 1.607 seconds and librsvg 11.653 → 11.539 seconds, with zero changed
+RGBA pixels in either viewer. The actual Inkscape raster fitted canvas appears in
+90.286 → 8.608 seconds; its complete 785×650 comparison crop (510,250 pixels)
+is identical. Controls use the recovered original single-decoder CLI and the same
+isolated source/font profile, with exact attributes/order apart from filter refs.
+The final raster/vector SVG files are 3.218 / 2.024 MiB, versus 2.873 / 1.698 MiB
+for the single-decoder references. Definitions remain bounded for larger scenes.
+These are named viewer workflows, not a universal viewer bound. Confounded
+same-process timings are excluded. Opaque-only exports retain their unfiltered
+route; eight-bit intermediate precision and independently antialiased edges remain
+qualified limitations. Live text in the immutable vector artwork also depends on
+available fonts; match the decoded source environment for pixel comparisons.
+
+Completed measurements use owned no-swap systemd scopes, fixed caps, 10 GiB host
+headroom, CPU-only owned-DRM guards and empty final process groups. The final
+fine-vector run retains at least 18.76 GiB available host memory; matched raster
+runs retain 17.17 / 19.28 GiB. The intentionally
+contended early launch is marked invalid and excluded. Commands, source/binary
+hashes, exact PNGs and profiles stay local under
+`target/validation/stabilization-20261128/`, including `after-partition/`,
+`dense-partition/`, `ribbon-local/`, `ribbons/triple-runtime-zero/` and `cancel/`.
+Automated private desktop checks retain their named GNOME/Sway boundaries;
+no cross-platform, human aesthetic or physical-print acceptance follows from them.
+
 ## 2026-10-31: personal gallery and dense Pattern previews
 
 The user provisionally accepts the verified TON-002/TON-003 CPU improvements on
@@ -543,7 +694,7 @@ retain the scoped tests and equivalence records.
 
 ### Observed completion and remaining costs
 
-The unchanged 5016×5016 GoatLocker document completes actual GTK preview in one
+The unchanged 5016×5016 local document completes actual GTK preview in one
 observed **7.624788 s** interval from source-job start to observed current-ticket
 acceptance, sampled every 100 ms; peak app RSS is **1,743,832 KiB**. It remains
 settled for 60.087 s with one source job, submission, and acceptance. Pending

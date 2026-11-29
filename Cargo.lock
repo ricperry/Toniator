@@ -1661,9 +1661,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.190"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78"
 
 [[package]]
 name = "libloading"
@@ -2839,7 +2839,7 @@ checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 
 [[package]]
 name = "toniator-app"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "async-channel",
  "creatiator",
@@ -2858,7 +2858,7 @@ dependencies = [
 
 [[package]]
 name = "toniator-cli"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "clap",
  "ctrlc",
@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "toniator-domain"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "creatiator",
  "serde",
@@ -2882,7 +2882,7 @@ dependencies = [
 
 [[package]]
 name = "toniator-engine"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "image",
  "rayon",
@@ -2898,7 +2898,7 @@ dependencies = [
 
 [[package]]
 name = "toniator-geometry"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "rayon",
  "serde",
@@ -2908,7 +2908,7 @@ dependencies = [
 
 [[package]]
 name = "toniator-io"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "libc",
  "rustix",
@@ -2924,7 +2924,7 @@ dependencies = [
 
 [[package]]
 name = "toniator-patterns"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "image",
  "rayon",
@@ -2939,7 +2939,7 @@ dependencies = [
 
 [[package]]
 name = "toniator-render"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "creatiator",
  "i_overlay",
@@ -2957,7 +2957,7 @@ dependencies = [
 
 [[package]]
 name = "toniator-sampling"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "creatiator",
  "image",
@@ -2974,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "toniator-windows-fs"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "getrandom",
  "windows-sys",

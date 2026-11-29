@@ -866,6 +866,29 @@ impl<P: FloatPointCompatible> FloatOverlay<P, i64> {
         Ok(Some((shapes, result.doubled_area)))
     }
 
+    /// Consumes a disposable overlay through the same bounded checked integer algorithm.
+    /// Original integer input remains available to every split retry, then releases before graph
+    /// construction. Graph storage drops before the existing integer-to-float readback, which
+    /// uses the unchanged adapter. Callers needing later refinement keep the borrowed API.
+    /// # Errors
+    /// Returns unchanged checked failures; cleanup must remain disabled.
+    pub fn into_overlay_checked(
+        self,
+        overlay_rule: OverlayRule,
+        fill_rule: FillRule,
+        control: &mut crate::core::checked::CheckedOverlayControl<'_>,
+    ) -> Result<(Shapes<P>, u128), crate::core::checked::CheckedOverlayError> {
+        if self.clean_result {
+            return Err(crate::core::checked::CheckedOverlayError::UncertifiedCleanup);
+        }
+        let Self {
+            overlay, adapter, ..
+        } = self;
+        let result = overlay.into_overlay_checked(overlay_rule, fill_rule, control)?;
+        let shapes = result.shapes.to_float(&adapter);
+        Ok((shapes, result.doubled_area))
+    }
+
     /// Executes bounded checked i64 splitting and converts the accepted integer result.
     /// The certificate is relative to integer input; float conversion and extraction remain
     /// synchronous upstream phases. Cleanup is rejected because it is not certified here.
@@ -894,6 +917,72 @@ mod checked_refinement_tests {
     use super::*;
     use crate::core::checked::CheckedOverlayControl;
     use alloc::{vec, vec::Vec};
+    /// Keeps the consuming readback bit-identical to the retained checked adapter and scalar debt.
+    /// The borrowed route also remains reusable for its existing explicit refinement operation.
+    /// # Panics
+    /// Panics if ownership changes coordinates, certificates, charged work or cleanup refusal.
+    #[test]
+    fn disposable_float_readback_matches_retained_bits_and_cleanup_guard() {
+        let points = vec![
+            [100.125, -1.5],
+            [3100.25, 3.75],
+            [100.125, 3.75],
+            [3100.25, -1.5],
+        ];
+        let adapter = FloatPointAdapter::<[f64; 2], i64>::try_with_scale_conservative(
+            FloatRect::new(100.0, 3101.0, -2.0, 4.0).unwrap(),
+            1e12,
+        )
+        .unwrap();
+        let mut options = OverlayOptions::<f64, i64>::default();
+        options.clean_result = false;
+        let mut facts = Vec::new();
+        for disposable in [false, true] {
+            let mut overlay = FloatOverlay::new_custom(adapter.clone(), options, Solver::AUTO, 4)
+                .unsafe_add_contour(&points, ShapeType::Subject);
+            let mut control = CheckedOverlayControl::new(1_000_000, &|| false);
+            let (shapes, area) = if disposable {
+                overlay.into_overlay_checked(OverlayRule::Subject, FillRule::EvenOdd, &mut control)
+            } else {
+                overlay.overlay_checked(OverlayRule::Subject, FillRule::EvenOdd, &mut control)
+            }
+            .unwrap();
+            let bits = shapes
+                .iter()
+                .map(|shape| {
+                    shape
+                        .iter()
+                        .map(|contour| {
+                            contour
+                                .iter()
+                                .map(|point| [point[0].to_bits(), point[1].to_bits()])
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            facts.push((
+                bits,
+                area,
+                control.operations(),
+                control.attempts(),
+                control.split_rounds(),
+            ));
+        }
+        assert_eq!(facts[0], facts[1]);
+        options.clean_result = true;
+        let overlay = FloatOverlay::new_custom(adapter, options, Solver::AUTO, 4)
+            .unsafe_add_contour(&points, ShapeType::Subject);
+        assert_eq!(
+            overlay.into_overlay_checked(
+                OverlayRule::Subject,
+                FillRule::EvenOdd,
+                &mut CheckedOverlayControl::new(1_000_000, &|| false)
+            ),
+            Err(crate::core::checked::CheckedOverlayError::UncertifiedCleanup)
+        );
+    }
+
     /// Proves the power-of-two lift preserves endpoint readback bits above the former64-lift mantissa bound.
     /// Exact integer casts, unchanged origin and reciprocal binary scaling retain the original affine map.
     /// # Panics

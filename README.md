@@ -6,7 +6,7 @@
 
 Open an image, explore a Pattern, and make it your own. Toniator is a native
 desktop app with independent color channels, a visual Pattern Wizard, and PNG
-or editable SVG output. It is free software under [GPL-3.0-only](LICENSE).
+or editable SVG output. It is free software under [GPL-3.0-or-later](LICENSE).
 Toniator is part of [**Creatiator Suite**](https://ricperry.github.io/CreatiatorSuite/)
 alongside Chromiator and Bezziator. The apps
 share native interface conventions and the local `creatiator` library while
@@ -24,30 +24,31 @@ Click any image to inspect its full size.
 
 ## Get the app
 
-Download the **0.4.7 Linux prerelease** from
-[GitHub Releases](https://github.com/ricperry/Toniator/releases/tag/v0.4.7).
+Download the **0.4.8 Linux prerelease** from
+[GitHub Releases](https://github.com/ricperry/Toniator/releases/tag/v0.4.8).
 Choose an AppImage or Flatpak:
 
 ```bash
 # AppImage
-chmod +x Toniator-0.4.7-x86_64.AppImage
-./Toniator-0.4.7-x86_64.AppImage
+chmod +x Toniator-0.4.8-x86_64.AppImage
+./Toniator-0.4.8-x86_64.AppImage
 
 # Or Flatpak
-flatpak install --user ./Toniator-0.4.7-x86_64.flatpak
+flatpak install --user ./Toniator-0.4.8-x86_64.flatpak
 flatpak run io.github.ricperry.Toniator
 ```
 
 [Installation, upgrades, and Windows](docs/INSTALLING.md) ·
-[Build from source](docs/BUILDING.md) · [Release notes](docs/releases/v0.4.7.md)
+[Build from source](docs/BUILDING.md) · [Release notes](docs/releases/v0.4.8.md)
 
-Version 0.4.7 adds optional **Fast preview**, a clearer native interface and
-keyboard help, and bounded CPU responsiveness improvements. Each window starts
-in Accurate CPU mode; Fast is approximate and falls back to CPU when needed.
-Exports retain their existing CPU rendering. The project format remains schema
-19, shared with 0.4.6. Older projects are current-only: the gallery and editor
-screenshots below retain their **0.4.5** provenance, and their older projects
-require that release. Open the source artwork in 0.4.7 to create a new project.
+Version 0.4.8 improves dense CPU rendering and calibration, ribbon shadow coverage,
+editable source-color SVG output, Pattern Wizard and native save workflows. About
+shows the version, GPL v3-or-later license and GitHub source. Each window starts
+in Accurate CPU mode; optional Fast preview remains approximate and falls back
+to CPU when needed. Exports retain CPU rendering. The project format remains
+schema 19, shared with 0.4.6 and 0.4.7. The gallery and editor screenshots below
+retain their **0.4.5** provenance; keep that release for their older projects or
+open their source artwork in 0.4.8 to create a current project.
 See [format and Preset details](docs/USING_TONIATOR.md#046-project-and-preset-formats).
 
 <a id="make-your-first-artwork"></a>
@@ -306,7 +307,7 @@ eligibility and accuracy limits.
 
 ## License and credits
 
-Created by Richard Perry. Free software under [GPL-3.0-only](LICENSE), without
+Created by Richard Perry. Free software under [GPL-3.0-or-later](LICENSE), without
 warranty. Demonstration source artwork above is identified separately.
 
 If Toniator is useful to you, an optional

@@ -74,7 +74,10 @@ fn open_line() -> AuthoredStructure {
     .expect("open guide validates")
 }
 
-/// Proves definition-only accepted pipeline products agree with the domain workflow projection.
+/// Proves accepted context-free pipeline products agree with current domain capability projections.
+/// All current shape/distribution tags are explicit; weighting ownership remains channel-bound.
+/// # Panics
+/// Panics if a supported fixture or its domain/resolved capability contract disagrees.
 #[test]
 fn definition_only_pipeline_products_match_domain_projection() {
     let definitions = [
@@ -166,6 +169,8 @@ fn definition_only_pipeline_products_match_domain_projection() {
             projected_output.prototype,
             match prototype {
                 MarkPrototype::Circle => MarkPrototypeKind::Circle,
+                MarkPrototype::AdaptiveSquare | MarkPrototype::AdaptiveSquareBlueNoise =>
+                    MarkPrototypeKind::AdaptiveSquare,
                 MarkPrototype::AuthoredClosedShape { .. } => MarkPrototypeKind::AuthoredClosedShape,
             }
         );
@@ -203,6 +208,8 @@ fn definition_only_pipeline_products_match_domain_projection() {
                 assert_eq!(
                     dispersion.character,
                     match &random.character {
+                        RandomSiteCharacter::Dispersion { layout } => layout.character_kind(),
+                        RandomSiteCharacter::Stratified { .. } => RandomCharacterKind::Stratified,
                         RandomSiteCharacter::RawUniform => RandomCharacterKind::RawUniform,
                         RandomSiteCharacter::Even { .. } => RandomCharacterKind::Even,
                         RandomSiteCharacter::Clustered { .. } => RandomCharacterKind::Clustered,
@@ -211,9 +218,9 @@ fn definition_only_pipeline_products_match_domain_projection() {
                 assert_eq!(
                     dispersion.density_modulation,
                     match &random.density_modulation {
-                        SiteDensityModulation::Uniform =>
+                        toniator_patterns::ResolvedSiteDensityModulation::Uniform =>
                             toniator_domain::DensityModulationKind::Uniform,
-                        SiteDensityModulation::ArtworkWeighted { .. } => {
+                        toniator_patterns::ResolvedSiteDensityModulation::ArtworkWeightedUnbound | toniator_patterns::ResolvedSiteDensityModulation::ArtworkWeighted { .. } => {
                             toniator_domain::DensityModulationKind::ArtworkWeighted
                         }
                     }

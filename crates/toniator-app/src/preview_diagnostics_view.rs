@@ -64,13 +64,15 @@ impl Controls {
         }
         true
     }
-    /// Records one admitted terminal failure and exposes its short cause and immutable Details route.
+    /// Records one admitted terminal failure and exposes its immutable Details route.
+    /// Optional status ownership keeps a concurrent calibration/result notice visible without
+    /// losing preview failure evidence or replacing its primary-label tooltip.
     pub(crate) fn fail(
         &self,
         intent: &str,
         diagnostic: Diagnostic,
         mut context: serde_json::Value,
-        status: &gtk::Label,
+        status: Option<&gtk::Label>,
     ) {
         if diagnostic.is_cancelled() || self.failed_intent.borrow().as_deref() == Some(intent) {
             return;
@@ -79,8 +81,10 @@ impl Controls {
             context["source"] = source.clone();
         }
         let snapshot = Snapshot::record(diagnostic, context);
-        status.set_label(snapshot.diagnostic.summary());
-        status.set_tooltip_text(Some(&snapshot.diagnostic.to_string()));
+        if let Some(status) = status {
+            status.set_label(snapshot.diagnostic.summary());
+            status.set_tooltip_text(Some(&snapshot.diagnostic.to_string()));
+        }
         *self.snapshot.borrow_mut() = Some(snapshot);
         *self.failed_intent.borrow_mut() = Some(intent.to_owned());
         self.button.set_visible(true);

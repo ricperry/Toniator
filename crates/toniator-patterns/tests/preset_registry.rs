@@ -1,11 +1,11 @@
 use toniator_domain::{
     ArtworkWeightResponse, AuthoredCurveSegment, AuthoredPoint2, AuthoredStructureDraft,
-    AuthoredStructureKind, CanvasSpec, ChannelId, Document, DocumentHistory, DocumentSession,
-    GeneralizedSiteProductDraft, GuideDimensionDraft, MarkOrientation, MarkOrientationDraft,
-    MarkPrototype, PatternDefinitionDraft, PatternDefinitionRecipe, PatternMechanism,
-    PatternOutputLayer, PatternOutputRealization, PatternStructureRecipe, PresetMetadata,
-    PresetRecord, RandomSiteCharacter, SiteDensityModulation, SiteExclusionPolicy, SourceMapping,
-    SourceMappingComponent, SourceReference,
+    AuthoredStructureKind, CanvasSpec, ChannelId, Document, DocumentCommand, DocumentHistory,
+    DocumentSession, GeneralizedSiteProductDraft, GuideDimensionDraft, MarkOrientation,
+    MarkOrientationDraft, MarkPrototype, PatternDefinitionDraft, PatternDefinitionRecipe,
+    PatternMechanism, PatternOutputLayer, PatternOutputRealization, PatternStructureRecipe,
+    PresetMetadata, PresetRecord, RandomSiteCharacter, SiteDensityModulation, SiteExclusionPolicy,
+    SourceMappingComponent, SourceReference, SourceWeightingFieldEdit,
 };
 use toniator_patterns::{
     BUNDLED_PRESET_REGISTRY_VERSION, LayeredPresetCatalog, PresetOrigin, PresetRegistry,
@@ -42,17 +42,21 @@ fn bundled_registry_is_stable_and_reconstructs_every_entry() {
         .collect::<Vec<_>>();
     assert_eq!(
         ids.len(),
-        16,
-        "the live bundled registry contains sixteen ordinary built-ins"
+        20,
+        "the current catalog contains twenty ordinary built-ins"
     );
     assert_eq!(
         ids,
         vec![
+            "adaptive-shape-marks",
             "clustered-dispersion-random-links",
+            "concentric-hatching",
             "curve-motif-rows",
             "even-random-circles",
             "grid-voronoi-scale",
             "one-guide-lines",
+            "parallel-hatching",
+            "ranked-blue-noise-marks",
             "round-spiral-line",
             "round-spiral-marks",
             "source-weighted-dispersion-voronoi",
@@ -66,6 +70,10 @@ fn bundled_registry_is_stable_and_reconstructs_every_entry() {
             "two-guide-maze",
         ]
     );
+    let frozen_ranked_hatch: serde_json::Value = serde_json::from_str(include_str!(
+        "../resources/ranked-hatch-calibration-provenance.json"
+    ))
+    .expect("independent frozen calibration provenance is valid JSON");
     for entry in registry.entries() {
         let id = &entry.metadata.id;
         assert!(registry.reconstruct(id).is_some());
@@ -75,10 +83,35 @@ fn bundled_registry_is_stable_and_reconstructs_every_entry() {
             .expect("every immutable built-in carries its checked-in companion");
         toniator_domain::validate_preset_record(entry)
             .expect("every built-in companion matches its canonical concrete recipe");
-        assert!(
-            artifact.profile().ends_with("-v4") || artifact.profile().ends_with("-v5"),
-            "{id} uses a current typed profile"
-        );
+        if let Some(frozen) = frozen_ranked_hatch["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["id"].as_str() == Some(id.as_str()))
+        {
+            assert_eq!(
+                Some(artifact.profile()),
+                frozen["profile"].as_str(),
+                "{id} retains the independently frozen full measured producer profile"
+            );
+        } else {
+            let reference = artifact
+                .profile()
+                .split('+')
+                .next()
+                .expect("reference profile");
+            if id == "adaptive-shape-marks" {
+                assert_eq!(
+                    reference,
+                    "adaptive-square-reference-canvas1024-spacings32-nearest-area-v1"
+                );
+            } else {
+                assert!(
+                    reference.ends_with("-v4") || reference.ends_with("-v5"),
+                    "{id} uses a current ordinary reference tier, with separately validated producer revisions"
+                );
+            }
+        }
         let mut first = history();
         registry
             .apply_to_selected(&mut first, ChannelId(1), id)
@@ -170,12 +203,14 @@ fn layered_catalog_rejects_ambiguous_personal_records() {
 }
 
 /// Isolates a personal name collision with immutable built-in authority without hiding its warning.
+/// # Panics
+/// Panics if case normalization admits a personal collision or suppresses its explicit warning.
 #[test]
 fn layered_catalog_warns_and_omits_personal_built_in_name_collisions() {
     let registry = PresetRegistry::bundled();
     let mut personal = registry.find("even-random-circles").unwrap().clone();
     personal.metadata.id = "user-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into();
-    personal.metadata.name = "EVEN DISPERSION MARKS".into();
+    personal.metadata.name = personal.metadata.name.to_uppercase();
     let catalog = LayeredPresetCatalog::new(&registry, vec![personal])
         .expect("personal built-in name collision remains nonfatal");
     assert_eq!(catalog.entries().len(), registry.entries().len());
@@ -248,11 +283,12 @@ fn curve_motif_card_uses_the_accepted_row_cadence_and_phase_recipe() {
 
 /// Pins the Source-Weighted Voronoi catalog recipe to its full-range Scale and AreaAverage response.
 ///
-/// The assertion reads only recipe data. It confirms luminance remains the structural site-weight
-/// mapping while channel source mapping and paint remain document-instance authority rather than a
-/// preset-specific evaluator behavior.
+/// The recipe declares weighted placement while its receiving channel retains mapping/response
+/// ownership. Materializing a Pattern does not smuggle source controls into its source-free recipe.
+/// # Panics
+/// Panics if current bundled structure, resize/sampling response or channel ownership drifts.
 #[test]
-fn source_weighted_voronoi_recipe_uses_luminance_placement_scale_average_and_full_fill() {
+fn source_weighted_voronoi_recipe_uses_channel_weighting_scale_average_and_full_fill() {
     let registry = PresetRegistry::bundled();
     let recipe = &registry
         .entries()
@@ -269,16 +305,21 @@ fn source_weighted_voronoi_recipe_uses_luminance_placement_scale_average_and_ful
     else {
         panic!("source-weighted Voronoi retains random site placement")
     };
-    assert!(matches!(
-        density_modulation,
-        SiteDensityModulation::ArtworkWeighted {
-            mapping: SourceMapping {
-                component: SourceMappingComponent::Luminance,
-                ..
-            },
-            ..
-        }
-    ));
+    assert_eq!(*density_modulation, SiteDensityModulation::ArtworkWeighted);
+    let mut applied = history();
+    let before_weighting = applied.document().channel_weighting(ChannelId(1)).unwrap();
+    registry
+        .apply_to_selected(
+            &mut applied,
+            ChannelId(1),
+            "source-weighted-dispersion-voronoi",
+        )
+        .unwrap();
+    assert_eq!(
+        applied.document().channel_weighting(ChannelId(1)).unwrap(),
+        before_weighting,
+        "Pattern placement receives channel-owned weighting"
+    );
     assert!(matches!(
         recipe.output_settings.as_slice(),
         [toniator_domain::PatternOutputSettingsRecipe {
@@ -355,8 +396,9 @@ fn invalid_recipe_reference_is_rejected_without_publishing_history() {
     assert!(!history.can_undo());
 }
 
-/// Proves every compound recipe alternative is finalized through the Stage 17A
-/// draft authority rather than directly assembling a payload-bearing definition.
+/// Proves compound recipes use current transition drafts and retain geometry and channel weighting.
+/// # Panics
+/// Panics if current materialization, selected-copy payloads or independent weighting ownership fail.
 #[test]
 fn recipe_compound_variants_use_transition_drafts_and_preserve_payloads() {
     let random = PresetRecord {
@@ -380,17 +422,9 @@ fn recipe_compound_variants_use_transition_drafts_and_preserve_payloads() {
                 cluster_strength: 0.75,
             },
             seed: 42,
-            density_modulation: SiteDensityModulation::ArtworkWeighted {
-                mapping: SourceMapping {
-                    component: SourceMappingComponent::Luminance,
-                    placement: toniator_domain::SourcePlacement::StretchToCanvas,
-                    inverted: true,
-                    gain: 0.5,
-                    bias: -0.25,
-                },
-                strength: 0.75,
-                response: ArtworkWeightResponse::Smoothstep,
-            },
+            nominal_spacing: Some(toniator_domain::DEFAULT_RANDOM_NOMINAL_SPACING),
+            refinement: Default::default(),
+            density_modulation: SiteDensityModulation::ArtworkWeighted,
             exclusion: SiteExclusionPolicy::MinimumCenterDistance { minimum: 1.5 },
             maximum_attempts: 100,
             maximum_neighbor_checks: 100,
@@ -432,6 +466,22 @@ fn recipe_compound_variants_use_transition_drafts_and_preserve_payloads() {
     };
     let registry = PresetRegistry::new(1, vec![random, guided]).unwrap();
     let mut history = history();
+    for edit in [
+        SourceWeightingFieldEdit::Component(SourceMappingComponent::Luminance),
+        SourceWeightingFieldEdit::Inverted(true),
+        SourceWeightingFieldEdit::Gain(0.5),
+        SourceWeightingFieldEdit::Bias(-0.25),
+        SourceWeightingFieldEdit::Strength(0.75),
+        SourceWeightingFieldEdit::Response(ArtworkWeightResponse::Smoothstep),
+    ] {
+        history
+            .apply(&DocumentCommand::SetSourceWeightingField {
+                channel_id: ChannelId(1),
+                edit,
+            })
+            .unwrap();
+    }
+    let weighting = history.document().channel_weighting(ChannelId(1)).unwrap();
     registry
         .apply_to_selected(&mut history, ChannelId(1), "compound-random")
         .unwrap();
@@ -449,7 +499,7 @@ fn recipe_compound_variants_use_transition_drafts_and_preserve_payloads() {
     assert!(matches!(
         definition.mechanisms[1],
         PatternMechanism::SiteDensityModulation {
-            modulation: SiteDensityModulation::ArtworkWeighted { .. },
+            modulation: SiteDensityModulation::ArtworkWeighted,
             ..
         }
     ));
@@ -478,7 +528,11 @@ fn recipe_compound_variants_use_transition_drafts_and_preserve_payloads() {
             ..
         } if dimension_id == dimensions[1].id
     ));
-    assert!(include_str!("../../toniator-domain/src/lib.rs").contains("variant_transition_draft"));
+    assert_eq!(
+        history.document().channel_weighting(ChannelId(1)),
+        Some(weighting),
+        "recipe transitions preserve channel-owned weighting payloads"
+    );
 }
 
 /// Applies one preset as an independent selected-channel replacement, then

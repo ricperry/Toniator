@@ -24,8 +24,22 @@ actual_members="$(jq -r --arg root "$repo_root" '
 ' <<<"$metadata" | sort)"
 [[ "$actual_members" == "$expected_members" ]] || fail 'workspace members do not match the core and Windows infrastructure crate set'
 
-while IFS=$'\t' read -r package dependency; do
+while IFS=$'\t' read -r package dependency kind; do
     [[ -z "$package" ]] && continue
+    # Test-only catalog fixtures may flow upward without changing a production
+    # crate's dependency direction. Keep these exceptions exact: ignoring all
+    # dev-dependencies would also hide frontend or GTK test dependencies.
+    if [[ "$kind" == 'dev' ]]; then
+        case "$package:$dependency" in
+            toniator-io:toniator-patterns | toniator-engine:toniator-patterns)
+                continue
+                ;;
+            *)
+                fail "forbidden workspace dev-dependency: $package -> $dependency"
+                ;;
+        esac
+    fi
+    [[ "$kind" == 'normal' ]] || fail "forbidden workspace $kind-dependency: $package -> $dependency"
     case "$package:$dependency" in
         toniator-app:creatiator | \
         toniator-domain:creatiator | \
@@ -66,7 +80,7 @@ done < <(jq -r --arg root "$repo_root" '
     | .name as $package
     | .dependencies[]?
     | select(.path != null)
-    | "\($package)\t\(.name)"
+    | "\($package)\t\(.name)\t\(.kind // "normal")"
 ' <<<"$metadata")
 
 # The vendored library stays headless unless the application explicitly enables GTK.
@@ -78,15 +92,20 @@ jq -e --arg path "$repo_root/shared/creatiator" '
     | length == 4 and all
 ' <<<"$metadata" >/dev/null || fail 'creatiator must use its local path and enable GTK only in toniator-app'
 
-if rg -n -i --glob '*.rs' --glob 'Cargo.toml' --glob '!crates/toniator-app/**' \
-    '(^|[^[:alnum:]_])(gtk4?|libadwaita|adw)([^[:alnum:]_]|$)' crates; then
-    fail 'GTK/libadwaita is restricted to toniator-app'
-fi
+# Cargo exposes real dependency package names even when a manifest aliases them.
+# Comments about GTK ownership and independent SVG subprocess test tools are
+# documentation, not dependencies; all dependency kinds still obey these checks.
+jq -e '
+    [.packages[] | select(.name != "toniator-app") | .dependencies[]?
+     | select(.name | test("^(gtk[234]?|libadwaita|adw)(-|$)"; "i"))]
+    | length == 0
+' <<<"$metadata" >/dev/null || fail 'GTK/libadwaita is restricted to toniator-app'
 
-if rg -n -i --glob '*.rs' --glob 'Cargo.toml' \
-    '(toniator_sampling|toniator_patterns|resvg|usvg|tiny_skia|gtk4?|libadwaita)' crates/toniator-render; then
-    fail 'toniator-render must consume canonical geometry without sampling, patterns, or GTK'
-fi
+jq -e '
+    [.packages[] | select(.name == "toniator-render") | .dependencies[]?
+     | select(.name | test("^((toniator-sampling|toniator-patterns|resvg|usvg|tiny-skia)$|(gtk[234]?|libadwaita|adw)(-|$))"; "i"))]
+    | length == 0
+' <<<"$metadata" >/dev/null || fail 'toniator-render must consume canonical geometry without sampling, patterns, or GTK'
 
 if rg -n --glob '*.rs' '(DocumentSession|apply_command|DocumentCommand|&mut[[:space:]]+Document)' crates/toniator-render; then
     fail 'toniator-render must not own writable document state'

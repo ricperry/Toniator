@@ -100,3 +100,20 @@ Local optional final-overlay refinement, 2026-11-19:
   cover rational-node improvement, unchanged source endpoints, range/cancellation/
   work refusal, and same-origin endpoint readback beyond the rejected64-lift
   mantissa boundary. Omitted historical upstream suites remain out of scope.
+
+Local disposable checked-overlay storage, 2026-11-28:
+
+- `core/checked.rs`: the borrowed API and a new consuming API share one unchanged
+  checked algorithm. Every retriable split retains immutable original segments.
+  Only the consuming route releases originals after successful split/sort, before
+  graph allocation. Both routes drop local split scratch before graph construction
+  and local split segments before extraction; the graph borrows only builder storage.
+- `float/overlay.rs`: consuming checked readback drops the integer overlay, including
+  retained graph scratch, before the unchanged adapter converts accepted integer
+  shapes to floats. Callers requiring optional later refinement keep the borrowed API.
+- The renderer uses this last-owner route only when no subsequent refinement of that
+  overlay is possible. The optional final-refinement route retains its original input.
+  Geometry order, radii/attempts/round limits, charged work, cancellation polls, scalar
+  and spatial certificates, adapter readback and all error rules remain unchanged.
+  Focused parity tests cover coordinate bits, work/poll/attempt/round counts,
+  cancellation/work refusal, three-attempt nonconvergence and existing refinement.

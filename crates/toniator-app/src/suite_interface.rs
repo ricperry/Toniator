@@ -38,12 +38,17 @@ pub fn main_menu() -> gio::Menu {
     menu.append_submenu(Some("Tools"), &tools);
     let help = gio::Menu::new();
     append(&help, &[("Keyboard Shortcuts", "app.shortcuts")]);
-    append(
-        &help,
-        &[("Help", "app.help"), ("About Toniator", "app.about")],
-    );
+    append(&help, HELP_MENU_ITEMS);
     menu.append_submenu(Some("Help"), &help);
     menu
+}
+
+/// Identifies the two explicit window navigation keys intercepted before GTK defaults.
+/// Modified F1 and ordinary editing keys retain normal accelerator/widget handling.
+fn captured_navigation_action(key: gtk::gdk::Key, modifiers: gtk::gdk::ModifierType) -> Option<&'static str> {
+    if key == gtk::gdk::Key::F10 { Some("main-menu") }
+    else if key == gtk::gdk::Key::F1 && modifiers.is_empty() { Some("help") }
+    else { None }
 }
 
 /// Appends a coherent action group with native menu separators and accelerator discovery.
@@ -56,7 +61,8 @@ fn append(menu: &gio::Menu, entries: &[(&str, &str)]) {
 }
 
 /// Connects suite navigation to existing controls; viewport actions remain presentation-only.
-/// Weak state captures do not extend the document/window lifetime.
+/// Weak state captures do not extend the document/window lifetime. Bare F1 and F10 route
+/// through the existing actions before focused GTK defaults; modal Help retains its normal parent.
 pub fn connect(app: &gtk::Application, state: &Rc<RefCell<AppState>>) {
     observe_dialogs(app);
     connect_canvas_keyboard(state);
@@ -85,19 +91,15 @@ pub fn connect(app: &gtk::Application, state: &Rc<RefCell<AppState>>) {
     });
     app.add_action(&settings);
     // GTK's built-in F10 header traversal runs before application accelerators.
-    // Capture only this explicit navigation key; native text editing remains untouched.
+    // Capture explicit Help/menu navigation before focused-widget GTK defaults.
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = app.downgrade();
-    keys.connect_key_pressed(move |_, key, _, _| {
-        if key == gtk::gdk::Key::F10 {
-            if let Some(app) = weak.upgrade() {
-                app.activate_action("main-menu", None);
-            }
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        if let Some(action) = captured_navigation_action(key, modifiers) {
+            if let Some(app) = weak.upgrade() { app.activate_action(action, None); }
             glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
-        }
+        } else { glib::Propagation::Proceed }
     });
     state.borrow().window.add_controller(keys);
 
@@ -216,12 +218,13 @@ fn present_shortcuts(parent: &gtk::ApplicationWindow) {
     present_information(parent.upcast_ref(), "Keyboard Shortcuts", SHORTCUTS);
 }
 
-/// Presents workflow help locally; browser links remain opt-in in About.
+/// Presents local workflow and native-color/export guidance without editing document state.
+/// Browser links remain opt-in in About; this modal keeps its existing Close/Escape route.
 pub fn present_help(parent: &gtk::Window) {
     present_information(
         parent,
         "Toniator Help",
-        "First steps\nOpen artwork, choose a color Model, then choose Change… in Pattern Recipe. Apply a Pattern or Customize its construction. Adjust Feature size and Appearance; edits are undoable.\n\nPreview and output\nUse Preview / Source to compare, Ctrl+0 to Fit, and Ctrl++ / Ctrl+- to inspect detail. Save a .toniator project to retain source artwork and settings. Export image… writes PNG or SVG.\n\nPatterns and Presets\nA Pattern describes shapes and arrangement. A Preset stores reusable document settings while retaining the destination artwork. New options provides Presets and sequence import.\n\nNavigation and support\nF10 opens Main Menu. Ctrl+, toggles Settings. F6 cycles canvas and Settings. Ctrl+? opens Keyboard Shortcuts. About Toniator provides the user guide, feedback and source links; they open only when activated.",
+        "First steps\nOpen artwork, choose a color Model, then choose Change… in Pattern Recipe. Apply a Pattern or Customize its construction. Adjust Feature size and Appearance; edits are undoable.\n\nPreview and output\nUse Preview / Source to compare, Ctrl+0 to Fit, and Ctrl++ / Ctrl+- to inspect detail. Save a .toniator project to retain source artwork and settings. Export image… writes PNG or SVG. PNG preserves Toniator’s native color. SVG keeps source-color marks editable and blends translucent overlaps in linear light; viewer filter precision can slightly change dark colors and edges.\n\nPatterns and Presets\nA Pattern describes shapes and arrangement. A Preset stores reusable document settings while retaining the destination artwork. New options provides Presets and sequence import.\n\nNavigation and support\nF10 opens Main Menu. Ctrl+, toggles Settings. F6 cycles canvas and Settings. Ctrl+? opens Keyboard Shortcuts. About Toniator provides the user guide, feedback and source links; they open only when activated.",
     );
 }
 
@@ -395,6 +398,22 @@ fn safe_dismiss_button(widget: &gtk::Widget) -> Option<gtk::Button> {
 
 #[cfg(test)]
 mod tests {
+    /// Routes bare Help/menu keys while preserving modified shortcuts and native editing keys.
+    /// # Panics
+    /// Panics if focused-widget defaults can swallow F1 or unrelated keys are captured.
+    #[test]
+    fn capture_routes_bare_f1_without_stealing_modified_or_editing_keys() {
+        use gtk::gdk::{Key, ModifierType};
+        assert_eq!(super::captured_navigation_action(Key::F1, ModifierType::empty()), Some("help"));
+        assert_eq!(super::captured_navigation_action(Key::F10, ModifierType::empty()), Some("main-menu"));
+        for modifiers in [ModifierType::CONTROL_MASK, ModifierType::SHIFT_MASK, ModifierType::ALT_MASK] {
+            assert_eq!(super::captured_navigation_action(Key::F1, modifiers), None);
+        }
+        for key in [Key::Return, Key::Left, Key::a, Key::Escape] {
+            assert_eq!(super::captured_navigation_action(key, ModifierType::empty()), None);
+        }
+    }
+
     use super::*;
 
     /// Recurses native menu links to inspect real exported action routes rather than copied labels.

@@ -65,6 +65,45 @@ an entry does not authorize a later stage or change an accepted contract.
   [Fit and Inkscape checks](target/validation/concentric-corners-svg-20261119/ui/report.md).
 - Remaining review: inspect both the Ranked/hatching gallery above and the
   [earlier integrated native artwork comparison](target/validation/ton010-product-20261118/index.html).
+  The 2026-11-28 paired study confirms about 6–12 percentage points of
+  shadow underfill on low-variation real-art windows. Finer global ownership
+  quadrature improves unchanged-fit artifacts but worsens all twelve artwork
+  cases after genuine refitting; that candidate is rejected. A geometry-driven
+  adaptive candidate preserves flat calibration exactly and gains at most 0.22
+  percentage points of local accuracy, but costs 14–17% more on two alternating
+  ordinary CLI workloads. It is also rejected; accepted Tangent recipes and
+  numeric profiles remain unchanged and current projects remain reopenable.
+  The subsequent direct packing repair preserves mark count, order and radius
+  response, moving sites by at most half a pitch over two curvature-controlled
+  centroid steps. All twelve artwork local32 coverage errors improve by 0.79–2.15
+  percentage points. Shadow holes decrease from 9.66 to 7.93% (raster Cyan Size)
+  and 10.88 to 8.05% (vector Cyan Blend), with essentially constant disk area in
+  those windows. Genuine fresh fits reproduce the original saved numeric authority
+  exactly; no schema/profile change or recovery adapter is introduced. The user
+  prefers this revised placement. Bounded exact lookup/weight reuse recovers its
+  initial 7–9% cost: six rotated original/revised/optimized trials leave +0.86%
+  (6.6 ms) for Size and −0.84% (−4.8 ms) for Blend versus original. Approved and
+  optimized positions, radii, order and PNGs match exactly. Broader artistic
+  fidelity remains open; this does not promise exact coverage everywhere.
+- Translucent **Source color + alpha** SVG composition is repaired locally:
+  each live shape references a shared linear-light transfer, and one inverse
+  transfer restores sRGB after ordered source-over. Moving an exported mark or
+  changing its source fill remains meaningful without a positional index.
+  Independent Inkscape/librsvg tests show RGB maximum error 1/0 for three primary
+  overlaps, 14/15 for dark swatches, and exact opaque interior samples. Both
+  immutable artwork exports are checked; eight-bit filter intermediates and edge
+  coverage remain qualified differences from native PNG. Dense translucent SVG
+  viewer reference overhead is reduced with at most 32 identical decoder tables;
+  contiguous batch size is max(256, ceil(primitive_count / 32)). Matched packaged
+  vector outputs take Inkscape 22.938 → 1.607 seconds and librsvg 11.653 → 11.539
+  seconds with exact RGBA pixels. Actual Inkscape raster fitted-canvas display
+  takes 90.286 → 8.608 seconds with an identical 510,250-pixel crop. Final raster/
+  vector SVGs grow from 2.873 / 1.698 MiB to 3.218 / 2.024 MiB. Controls use the
+  same isolated fonts/source; the sample's live T is not a portable font golden.
+  Opaque-only exports retain the unfiltered route; no universal viewer bound is
+  claimed.
+  See F1 Help and the [output guide](docs/USING_TONIATOR.md). No embedded raster or
+  duplicated per-mark full-page filter inputs are introduced.
   Curved ribbon overlap can leave Size/Blend lighter than target; clustered
   islands have greater local tone variation. Calibration does not guarantee
   exact coverage for every artwork, shape, scale or seed. Keep the fine Poisson
@@ -232,6 +271,46 @@ an entry does not authorize a later stage or change an accepted contract.
 
 - Status: Provisionally accepted by the user for the verified CPU improvements,
   2026-10-31; substantial fine native-resolution cost remains open for followup.
+- 2026-11-28 stabilization: final opaque-union graphs partition large runs on
+  output-pixel boundaries while retaining one complete-target integer adapter,
+  cumulative error/work budget, and final-refinement policy. The matched native
+  vector Feature size 0.1 case retains 542,680 sites per channel and exact full
+  cold/warm PNG bytes: 77.358 → 66.253 seconds and 5.311 → 2.175 GiB peak cgroup
+  memory (14.35% less time, 59.1% less memory). The matched raster Feature 0.2
+  case retains 255,876 sites/channel and exact PNGs: 27.537 → 20.171 seconds,
+  3.716 → 1.183 GiB (26.75% less time, 68.17% less memory). Actual GTK at the same 1140×855 Fit
+  target uses 2.249 GiB, versus 4.96 GiB on the lifetime-only build; its 950×720
+  preview crop is identical. GUI completion observations are 78.31 / 69.34 seconds
+  with concurrent packaging compilation noted. The original 6 GiB-capped GUI OOM
+  is no longer reproduced. Fine native latency remains open.
+  The earlier lifetime-only step saved 4.87% memory; rejected parallel-sort
+  pilots add 30–38% memory for a few seconds and are not retained. Supersession
+  rejects obsolete fine work and restores identical coarse pixels. Measured
+  checked-Boolean and genuine calibration cancellation return about 13.9 / 39.8 ms
+  after their tokens, without partial publication; these are specific in-flight
+  observations, not worst-case guarantees. See
+  [current measured limits](docs/PERFORMANCE.md#2026-11-28-dense-cpu-stabilization).
+  A further exact convex-boundary normalization removes repeated per-primitive
+  Boolean graphs during fresh calibration. The matched Poisson/Lloyd producer
+  takes 79.555 seconds originally and 69.538 / 72.168 seconds in two final
+  candidate repeats (9.29–12.59% lower; mean 10.94%) with the exact accepted
+  SavedCalibration and essentially unchanged 500 MiB peak. Original flatten/grid/budget/fitting
+  gates and nonconvex/hole/degenerate fallback remain intact. Final Size/Blend
+  fresh fits also reproduce their accepted profiles exactly. A 20-second-in-flight
+  calibration cancellation returns in 0.18 ms after 51 completed logical probes;
+  this phase observation is not a worst-case bound. A packaged Advanced Settings
+  status race is fixed: late previews keep refreshing without replacing active
+  calibration or completed-result guidance, until a real draft edit or close.
+  The final locked domain library executes all 47 tests successfully; the former
+  multi-output cases now assert current single-drawing and graph contracts.
+  The five separately identified integration targets now execute 54 current
+  behavioral tests successfully; only the historical overlay-writing diagnostic
+  remains ignored. Current physical Scatter, bound channel weighting, requested
+  Euclidean Maze guards/perimeter/solution and source-identified singleton circles
+  replace obsolete expectations. Strict targeted Clippy and production-only locked
+  workspace library/binary checking pass, under 4 GiB/no-swap bounds. These are
+  test-only changes; qualified product bytes are unchanged. See the runnable scope
+  and limits in [current verification](docs/PATTERN_WIZARD_TESTING.md).
 - 2026-10-31 verified improvement: Exact operation-local mapped sampling,
   streamed Lloyd cells and shorter temporary geometry lifetimes preserve density,
   four weighted iterations, calibration and canonical output. Three serial
@@ -704,32 +783,35 @@ an entry does not authorize a later stage or change an accepted contract.
 
 ## TON-020 — Creating a new grid after a customized Grid Voronoi exposes confusing retained guide state
 
-- Status: Open; user-reported (2026-10-08), not independently reproduced;
-  tracking only. No implementation is authorized by this entry.
+- Status: Original retained-state report not reproduced in the current private GTK workflow
+  (2026-11-28); artist confirmation remains open. A separate all-channel Guide Editor entry
+  failure was reproduced and repaired locally.
 - Reported workflow: Select **Grid Voronoi**, customize its two grid-defining
   curves into wave-shaped guides, and apply the Pattern. Later, reopen Pattern
   Wizard and try to create a new grid-family Pattern using only a single guide.
   The user reports that the new grid cannot be defined correctly: subsequent
   wizard pages have confusing layouts and unexpectedly many options, appearing
   to retain multiple stale grids from the earlier Pattern.
-- Uncertainty: Retained wizard/grid state is the suspected cause, not a
-  confirmed diagnosis. The intervening actions implied by "after a while" and
-  the exact affected pages/options have not yet been captured.
 - Expected behavior: Creating a new Pattern starts a coherent draft for the
   chosen family. A single-guide configuration is straightforward to define;
   prior grids, curve edits, and guide collections do not silently populate or
   complicate it. Subsequent pages reflect the active configuration and expose
   relevant options clearly, while preserving access to supported capabilities.
   Customizing the existing Pattern remains distinct from creating a new one.
-- Verification when authorized: Reproduce the two-wave-guide Grid Voronoi
-  workflow, apply it, reopen the wizard, and create a single-guide Pattern.
-  Inspect the draft's guide/curve identities and counts, generated page route,
-  visible controls, preview, and applied result for unintended retained state.
-  Compare with creating the same Pattern from a fresh document; also check
-  Back/Next and Cancel/reopen behavior without changing the main document
-  before Apply. Record the exact intervening actions if immediate reopening
-  does not reproduce the report. Keep this separate from TON-017's built-in
-  direct-Apply and gallery-selection fixes.
+- Current verification (2026-11-28): In a private Sway/AT-SPI session, customize both
+  Grid Voronoi guide curves into opposing cubic waves, apply across all three channels,
+  reopen **Create new → Guides**, and compare against a fresh process using the same
+  source. Both show one editable guide and Shapes on the following pages, with matching
+  Family and Drawing control values. The selected Red route also has exactly two authored
+  structures in its saved two-wave source Pattern and starts a coherent single-guide New
+  draft. No evidence justified an additional reset of authored document state.
+- The independently reproduced **Edit guide curves…** failure reported stale shared calibration
+  before opening the editor. Recipe batches now retain only structurally compatible saved
+  measurements before validation. Private authoring remains valid without calibration;
+  guarded Apply still prepares fresh measurements. The regression verifies untouched source,
+  canvas and original authority plus exact Undo/Redo. UI evidence is under
+  `../CreatiatorSuite/target/validation/stabilization-20261128/toniator/`; this establishes
+  private Sway automation, not artist or GNOME/Mutter acceptance.
 
 ## TON-021 — Reduce off-canvas geometry construction while preserving complete canvas coverage
 

@@ -502,7 +502,9 @@ fn random_definition(
     )
 }
 
-/// Proves every typed family variant exposes one truthful shared site set.
+/// Proves every typed family variant exposes one truthful shared site set with bound channel weighting.
+/// # Panics
+/// Panics if current family evaluation drops sites, misreports achieved population or loses typed provenance.
 #[test]
 fn typed_family_outputs_publish_truthful_family_site_sets() {
     let grid = PatternDefinition::supported_straight_grid(
@@ -569,17 +571,21 @@ fn typed_family_outputs_publish_truthful_family_site_sets() {
         ),
         (
             RandomSiteCharacter::RawUniform,
-            SiteDensityModulation::ArtworkWeighted {
+            SiteDensityModulation::ArtworkWeighted,
+        ),
+    ] {
+        let definition = random_definition(character, modulation.clone());
+        let plan = toniator_patterns::resolve_pattern_pipeline_for_channel(
+            &definition,
+            toniator_domain::SourceWeighting {
                 mapping: toniator_domain::SourceMapping::canonical(
                     toniator_domain::SourceMappingComponent::Luminance,
                 ),
                 strength: 0.8,
                 response: toniator_domain::ArtworkWeightResponse::Linear,
             },
-        ),
-    ] {
-        let definition = random_definition(character, modulation.clone());
-        let plan = resolve_pattern_pipeline(&definition).unwrap();
+        )
+        .unwrap();
         let output = evaluate_typed_family_product_with_source_cancellable(
             &plan.family,
             &request(17.0, 3.25, -4.5),
@@ -587,7 +593,33 @@ fn typed_family_outputs_publish_truthful_family_site_sets() {
             &|| false,
         )
         .unwrap();
-        assert!(output.random_diagnostics().is_some());
+        assert!(!output.site_set().is_empty());
+        assert_eq!(
+            output
+                .random_diagnostics()
+                .expect("random diagnostics")
+                .achieved_sites,
+            output.site_set().len()
+        );
+        let expected = if matches!(modulation, SiteDensityModulation::Uniform) {
+            toniator_patterns::ResolvedSiteDensityModulation::Uniform
+        } else {
+            toniator_patterns::ResolvedSiteDensityModulation::ArtworkWeighted {
+                mapping: toniator_domain::SourceMapping::canonical(
+                    toniator_domain::SourceMappingComponent::Luminance,
+                ),
+                strength: 0.8,
+                response: toniator_domain::ArtworkWeightResponse::Linear,
+            }
+        };
+        assert_eq!(
+            plan.family
+                .random
+                .as_ref()
+                .expect("random family")
+                .density_modulation,
+            expected
+        );
         assert!(
             output
                 .site_set()
@@ -683,6 +715,8 @@ fn current_circle_compatibility_adapter_preserves_accepted_site_id_and_contribut
         response,
     )
     .unwrap();
+    assert!(!along.site_set().is_empty());
+    assert_eq!(along.site_set().len(), along_realization.output.marks.len());
     for (site, mark) in along
         .site_set()
         .sites()
@@ -725,6 +759,11 @@ fn current_circle_compatibility_adapter_preserves_accepted_site_id_and_contribut
         response,
     )
     .unwrap();
+    assert!(!intersections.site_set().is_empty());
+    assert_eq!(
+        intersections.site_set().len(),
+        intersection_realization.output.marks.len()
+    );
     for (site, mark) in intersections
         .site_set()
         .sites()
@@ -796,6 +835,11 @@ fn current_circle_compatibility_adapter_preserves_accepted_site_id_and_contribut
         response,
     )
     .unwrap();
+    assert!(!random.site_set().is_empty());
+    assert_eq!(
+        random.site_set().len(),
+        random_realization.output.marks.len()
+    );
     for (site, mark) in random
         .site_set()
         .sites()

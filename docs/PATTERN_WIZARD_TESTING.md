@@ -153,3 +153,169 @@ convert absent former policy to Fixed, retain explicit generic Cover, drop known
 obsolete companions and genuinely prepare the new producer. Unknown profiles and
 old ordinary project schemas reject. The corrected current-format reported-project
 copy is an explicit offline evidence derivation, not a general project migration.
+
+## 2026-11-28 current stabilization checks
+
+The twelve stale domain construction sites are updated to current recipe fields.
+The final locked/offline library run actually executes all 47 tests: 47 pass,
+with zero failed, ignored or filtered. Additional focused current checks cover
+connection descriptors/history, construction topology, adaptive Square/Blue
+Noise, and pruning stale calibration companions when All-channel guide edits
+change a recipe. A no-op recipe edit retains accepted calibration; Undo restores
+the prior measured document exactly. `OutputPrototype` now reports its actual
+structure-dependent descriptor contract.
+
+The private authoring and preview coordination code lives in `wizard_state.rs`
+and `wizard_preview.rs`; GTK widget construction remains in `main.rs`. Current
+preview-coordinator tests cover cancellation and obsolete completion rejection.
+The focused Triagrid Spanning Tree gallery/New comparison normalizes only the
+inactive dormant cycle preference in its test oracle. The actual recipe retains
+that preference, and the domain test verifies restoration when switching to an
+applicable connection program.
+
+Private GTK checks reproduce the formerly blocked Grid Voronoi Guide Editor and
+verify the repaired All-channel route. Two authored opposing cubic guides can be
+applied, then Create new → Guides presents the same single-guide/Shapes defaults
+as a fresh process on the same source. The original claim of retained New-guide
+state is not reproduced; artist confirmation remains open in TON-020.
+
+Native dense preview supersession submits Feature size 0.2, replaces it with 1
+while in flight, and accepts only the latest request; the initial/final displayed
+regions are byte-identical. An actual fine 0.1 project exceeded a disposable 6 GiB
+no-swap GTK test cap before the lifetime repair. These are automated Sway/input,
+semantic and pixel checks, not GNOME/Mutter or human usability acceptance.
+
+All 47 domain library unit tests pass under the current single-drawing contract.
+The suite checks channel-local and shared edits, graph ordering and cycles,
+fanout across independent guide copies, Undo and End-frame preservation. It
+also exercises both source-independent Uniform and source-dependent Variable
+mark placement. Six earlier multi-output assertions now cover the current
+document boundary and the lower-level graph operations independently.
+Historical Stage 9 integration tests use superseded SVG group and byte assertions. The current SVG guard test compares
+native output and independent Inkscape rasterization against analytic clipped
+area and interior/exterior samples without freezing an SVG element spelling or
+floating-point serialization. Architecture validation checks Cargo's real
+normal/dev/build dependency kinds; only the two explicit IO/engine → patterns
+test edges are permitted. Eight negative dependency mutations are rejected.
+
+Raw commands, logs and artifacts remain local under
+`target/validation/stabilization-20261128/`; the independent actual GTK runs are
+under the sibling Suite's matching validation directory. Neither is distributed
+artwork or a packaged release certification.
+
+The final dense CPU path is checked against native output on both immutable
+sources: vector Feature 0.1 and raster Feature 0.2 keep all sites and produce
+byte-identical complete cold/warm PNGs. Partition tests exercise clipping, holes,
+self-crossings, coincident boundaries, cumulative work/refinement/error budgets
+and cancellation. Actual GTK opens the fine project below its 6 GiB no-swap cap
+with 2.249 GiB peak and the same preview pixels.
+
+Source-color SVG qualification independently rasterizes the emitted live geometry
+in Inkscape and librsvg, including overlapping primary marks, moderate dark
+swatches, actual move/recolor edits and an exact opaque-only bypass. Dark filter
+intermediate quantization and edge antialiasing remain bounded qualified
+differences. Dense translucent SVG viewer cost remains material; see the directly
+reachable Help and user guide. The Size/Blend coverage repair keeps exact flat
+reference profiles; final optimized geometry and PNGs equal the user-preferred
+revised placement. It is not a source-tone or radius boost.
+
+Final native GNOME/Wayland AppImage and Flatpak checks exercise project Save As,
+PNG export, portal-authorized normalized basenames, cancellation, existing-file
+collision preservation/Replace and saved-byte readback. The shared save chooser
+reobtains authorization for the actual suffixed destination; native adjusted
+collisions retain explicit Replace confirmation. Feature size 3 remains displayed
+as 3 after edit, Undo/Redo and cold reopen in both packages without altering stored
+density authority. Keyboard F1 opens the existing modal Help. These package checks
+are automated native GNOME evidence, separate from the private Sway wizard tests
+and from human aesthetic or print acceptance.
+
+The five named integration targets exposed by the wider qualification check now
+compile and execute through their normal locked/offline Cargo entry point. The
+original 34 API diagnostics remain archived in local
+`tests/historical-compile-limit.json`; they describe the earlier snapshot.
+
+| Current target | Executed result | Current supported contract |
+| --- | --- | --- |
+| `random_sites` | 12 pass | Physical Scatter at canonical Feature size 1; fixed current coordinates; reserved effort fields preserve identity/sites/diagnostics; source-owned weighting, controlled midtone survival, both immutable artworks; bounded limits, representability, cancellation and progress. |
+| `grid_family` | 13 pass | Bound receiving-channel weighting, nonempty populations and achieved counts, complete provenance counts before positional comparisons. |
+| `connection_programs` | 15 pass; 1 ignored | Feature-scaled connection reach; complete requested Euclidean Maze guard domain, intrinsic complete-cell support at zero extra guard, real perimeter/solution and exact broader-cache replay; strokes plus source-identified singleton circles. |
+| `preset_registry` | 12 pass | Twenty current catalog entries, independent frozen ranked/hatch profiles, case-insensitive name ownership, direct recipe transitions and receiving-channel weighting preservation. |
+| `stage20h_capability_projection` | 2 pass | Current output, prototype and random-process projection for definition-only and resource-backed recipes. |
+
+The ignored connection test is the pre-existing diagnostic overlay writer; it
+would write a historical validation directory and is deliberately not run. No
+current behavioral test is filtered out. Superseded canvas-only Maze admission,
+recipe-owned weighting and accepted Scatter count expectations are replaced by
+the protected Addendum's current contracts; obsolete product behavior is not
+restored. Ordinary projects remain current-only; no compatibility migration or
+historical fixture regeneration is introduced.
+
+The exact runnable check is:
+
+```sh
+cargo test --locked --offline -j 2 -p toniator-patterns \
+  --test random_sites --test grid_family --test connection_programs \
+  --test preset_registry --test stage20h_capability_projection -- --test-threads=1
+```
+
+All 54 tests pass. The same five targets pass strict Clippy with warnings denied.
+The production-only `cargo check --locked --offline --workspace --lib --bins -j 2`
+also passes. These checks use a four-core CPU quota, 4 GiB memory cap and zero
+swap; final compile/test/lint peaks at 1.44 GiB and production checking at 2.52 GiB,
+with no OOM or remaining owned processes. The former synthetic near-usize test
+was representable and could allocate; its replacement proves unrepresentable
+spatial population before allocation while retaining a separate legitimate
+caller-limit witness. Test-only changes leave the qualified app/CLI, lock,
+current production-source pins and immutable artwork hashes exact. Final logs
+and guards are under local `integration-repair/`; no blanket workspace test or
+unrelated historical target sweep is claimed.
+
+The immutable vector sample contains a live white “T” (`Arial, sans-serif`, weight
+800). Package-vs-host checks initially differ in 17 of 9,008 sampled source fills,
+all within that glyph, while geometry/order remain exact. A read-only normal
+fontdb probe chooses host user Arial Black; isolated XDG font discovery chooses
+FreeSans Bold. The same Fedora binary under isolated XDG roots reproduces every
+packaged SVG primitive attribute exactly. This confirms a source-font environment
+difference upstream of export. Compare decoder batching with the same decoded
+source/font environment; the immutable sample's live text is not a portable pixel
+golden, as documented in `assets/README.md`. No source or package change is made
+to substitute a different authored font.
+
+Final matched packaged SVG viewer checks use the recovered prior single-decoder
+CLI and identical isolated source/font inputs: all raster/vector mark attributes
+and order match apart from filter references. Vector Inkscape/librsvg full RGBA
+outputs are exact; actual Inkscape raster page-fit has an exact 510,250-pixel crop.
+Bounded decoder assignment has explicit small/huge-count/cyclic bounds tests and
+an independent 512-mark full-pixel single-decoder comparison in both viewers.
+See current `docs/PERFORMANCE.md` and the Suite qualification ledger for clocks.
+
+The resumed review additionally executes 14 current vector-occupancy/proof tests
+and true fresh Poisson/Lloyd calibration with exact saved-artifact parity. Final
+Size/Blend fits also return their accepted profiles exactly. A 20-second-in-flight
+cancel trace reaches 51 logical fitting probes, then returns the ordinary
+cancellation result without changing the source document.
+
+Advanced Settings retains its calibration notice by private history revision.
+Late source readiness, progress, successful textures and preview failures can
+refresh their own preview/Details state without hiding active calibration or its
+completed result. A real edit, including Undo/Redo, advances revision and releases
+that notice; no duplicate domain authority or document field is added. The native
+isolated GTK regression drives actual preview handlers across pending calibration,
+completion, refreshed texture and a subsequent edit, then verifies Cancel leaves
+main history unchanged. A separate real-history test covers Undo to equal document
+bytes. Eighteen focused current app tests and strict app Clippy pass. Wizard
+calibration uses a separate primary status and preview-status label; the ordinary
+packaged Red-only four→three relaxation-step Apply preserves its measuring text.
+The private GNOME package ledger retains full numerical fitting/Apply/cancel
+checks and the separate rebuilt-package rendered-status receipt. The private
+Sway regression alone is not GNOME acceptance.
+
+Final rebuilt AppImage and Flatpak private GNOME checks both keep progress and
+completion notices readable throughout genuine fits and subsequent preview
+refresh. Cancel acknowledges in 0.456 / 0.481 seconds and preserves the marked
+Red draft; Recalibrate restores the exact accepted artifact, Apply reuses it in
+0.45 / 0.48 seconds, and the saved project cold-reopens through its portal.
+Green, Blue and the ALL baseline remain exact. The ordinary Wizard four→three
+relaxation-step edit performs a fresh Red-only fit (125 calibration points),
+applies, saves and cold-reopens on both packages. Full fit observations are in
+the performance guide and Suite ledger; they are not a matched GUI speedup trial.

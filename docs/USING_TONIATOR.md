@@ -365,7 +365,10 @@ channel rotation and response edits reuse it; finishing a structural change repl
 fits before applying your edits in one undoable change. Cancel keeps the document
 unchanged; failed work is not kept. **Recalibrate** forces a fresh fit for the
 selected channel or every channel in All, without applying your draft. It is not
-a prerequisite for Apply.
+a prerequisite for Apply. While measuring, **Recalibrate** and **Apply** are
+unavailable and **Cancel** remains active. The measuring message stays visible
+while previews refresh. After completion, the result message remains until you
+edit the draft or close the dialog; Apply reuses that measured result.
 Calibration estimates overall coverage; it does not certify local color fidelity,
 ICC behavior, or physical printing. Shape rotation can intentionally alter overlap
 and tone. Explanatory tooltips and Fine adjustments describe individual controls.
@@ -382,10 +385,24 @@ PNG streams ordinary exports in bounded row bands; dense geometry can still use
 substantial memory. **Cancel export** preserves an existing destination before
 publication. Export uses the artwork captured when the operation starts.
 
-The renderer corrects additive RGB SVG composition and keeps unique
-editable geometry IDs. External SVG engines can still differ in edge coverage
-and color; a known **Source color + alpha** overlap discrepancy remains. A
-precision refusal leaves an existing destination intact. See the
+The renderer keeps unique editable geometry IDs and applies each color Model's
+composition. **Source color + alpha** SVG exports now blend translucent overlaps
+in linear light: bounded copies of a shared pointwise transfer and one final
+inverse retain each mark's actual
+source fill, opacity, geometry and painter order. Moving a mark or changing its
+fill in Inkscape updates the result without rebuilding a spatial index. Fully
+opaque exports bypass these filters and retain their existing precision and speed.
+
+SVG viewers can quantize filter intermediates to eight bits. The verified dark
+swatches and real artwork have small remaining dark-color and edge differences;
+choose **PNG** for Toniator's native pixel colors and alpha. Dense translucent
+SVGs still require external-viewer filter work. Bounded identical decoder
+copies reduce Inkscape reference overhead without changing pixels or editability;
+PNG avoids that work. Making an initially opaque-only SVG translucent after
+export requires adding the transfer or re-exporting the transparency from Toniator.
+This guidance is also available in **Main Menu → Help → Help**.
+**Main Menu → Help → About Toniator** shows the app version, GPL license text,
+credits and clickable GitHub source link. A precision refusal leaves an existing destination intact. See the
 [renderer audit](RENDERER_AUDIT_2026-10-20.md#remaining-findings-and-limits).
 
 ### Print preparation

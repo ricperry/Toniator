@@ -192,7 +192,7 @@ fn random() -> PatternDefinition {
     )
 }
 
-/// Builds a parametric equal-arc site family or its raw non-site counterpart.
+/// Builds a fixed finite spiral site family or raw paths with explicit coverage and tone cadence.
 fn parametric(sites: bool) -> PatternDefinition {
     let curve = PatternMechanismId(31);
     let site = PatternMechanismId(32);
@@ -215,6 +215,7 @@ fn parametric(sites: bool) -> PatternDefinition {
                         winding: CurveWinding::CounterClockwise,
                     }),
                     repetition: GuideRepetition::Single,
+                    spiral_coverage: toniator_domain::SpiralCoveragePolicy::Fixed,
                 },
                 PatternMechanism::AlongParametricCurveSites {
                     id: site,
@@ -234,6 +235,7 @@ fn parametric(sites: bool) -> PatternDefinition {
                     winding: CurveWinding::CounterClockwise,
                 }),
                 repetition: GuideRepetition::Single,
+                spiral_coverage: toniator_domain::SpiralCoveragePolicy::Fixed,
             }]
         },
         output_layers: if sites {
@@ -251,6 +253,7 @@ fn parametric(sites: bool) -> PatternDefinition {
                 PatternOutputRealization::ParametricPaths {
                     curve_mechanism_id: curve,
                     style: PathStrokeStyle::default(),
+                    tone_sample_spacing: Default::default(),
                 },
             )]
         },
@@ -310,15 +313,19 @@ fn white_source() -> SourceField {
     .expect("white source decodes")
 }
 
-/// Realizes one connection result through the public canonical-stroke boundary.
+/// Realizes current connection strokes and singleton circles through their shared public boundary.
+/// # Errors
+/// Returns canonical source, sampling, outline/profile budget or cancellation diagnostics.
 fn realize(
     paths: &toniator_patterns::ConnectionPathEvaluation,
     response: StrokeResponse,
     max_profile_samples: usize,
     max_outline_segments: usize,
     is_cancelled: &dyn Fn() -> bool,
-) -> Result<toniator_patterns::CanonicalStrokeRealization, toniator_patterns::PatternPipelineError>
-{
+) -> Result<
+    toniator_patterns::CanonicalConnectionRealization,
+    toniator_patterns::PatternPipelineError,
+> {
     realize_connection_canonical_strokes_cancellable(
         &paths.paths,
         &white_source(),
@@ -332,13 +339,26 @@ fn realize(
     )
 }
 
-/// Accepts nearest/random programs for every typed site product, including equal-arc parametric sites.
+/// Accepts nearest/random programs for typed sites with Feature-scaled adjacency and guard reach.
+/// # Panics
+/// Panics if an eligible family loses connections/singletons or plans a different physical guard envelope.
 #[test]
 fn nearest_and_random_connections_follow_typed_site_capability() {
     for definition in [grid(), along(), random(), parametric(true)] {
         for kind in 0..2 {
             let result = connections(&definition, &program(kind)).expect("eligible connection");
-            assert_eq!(result.family.planned_support_radius(), 16.0);
+            let resolved = toniator_patterns::resolve_connection_program_for_feature_size(
+                &program(kind),
+                &request().canvas,
+                &request().density,
+            )
+            .expect("physical connection reach resolves");
+            assert_eq!(
+                result.family.planned_support_radius(),
+                request().support_radius
+                    + f64::from(request().guard_steps) * resolved.adjacency().maximum_distance
+            );
+            assert!(!result.paths.paths.is_empty() || !result.paths.isolated_points.is_empty());
         }
     }
 }
@@ -393,26 +413,39 @@ fn connections_reject_guardless_coverage_before_graph_work() {
     assert_eq!(error.path(), "adjacency.coverage.guard_steps");
 }
 
-/// Rejects direct and accepted-family maze requests whose guard policy cannot retain a complete
-/// outer cell ring, before arrangement topology allocates walls or faces.
+/// Keeps intrinsic complete-cell support with zero configured guard, while rejecting cached
+/// families whose explicit guard policy differs from the caller's requested topology.
+/// # Panics
+/// Panics if zero-guard topology loses its real exterior perimeter or cache-policy validation.
 #[test]
-fn mazes_reject_zero_or_mismatched_guard_policy_before_topology_work() {
+fn mazes_keep_intrinsic_support_and_reject_mismatched_guard_policy() {
     let plan = resolve_pattern_pipeline(&triangular_grid()).expect("triangular family resolves");
     let mut guardless = request();
     guardless.guard_steps = 0;
-    assert_eq!(
-        toniator_patterns::evaluate_typed_maze_walls_cancellable(
-            &plan.family,
-            &guardless,
-            PatternOutputLayerId(53),
-            &triangular_maze_program(23),
-            toniator_patterns::MazeLimits::default(),
-            &|| false,
-        )
-        .expect_err("direct guardless maze rejects before family evaluation")
-        .path(),
-        "maze.coverage.guard_steps"
-    );
+    let direct = toniator_patterns::evaluate_typed_maze_walls_cancellable(
+        &plan.family,
+        &guardless,
+        PatternOutputLayerId(53),
+        &triangular_maze_program(23),
+        toniator_patterns::MazeLimits::default(),
+        &|| false,
+    )
+    .expect("intrinsic complete-cell support does not require an extra guard step");
+    assert!(!direct.cells.is_empty());
+    assert_ne!(direct.entrance, direct.exit);
+    for opening in [direct.entrance, direct.exit] {
+        assert_eq!(
+            direct
+                .cells
+                .iter()
+                .filter(|cell| cell.walls.contains(&opening.wall))
+                .count(),
+            1,
+            "openings are real finite-maze perimeter walls"
+        );
+    }
+    assert_eq!(direct.solution.cells.first(), Some(&direct.entrance.cell));
+    assert_eq!(direct.solution.cells.last(), Some(&direct.exit.cell));
     let accepted = toniator_patterns::evaluate_typed_family_product_cancellable(
         &plan.family,
         &request(),
@@ -434,9 +467,9 @@ fn mazes_reject_zero_or_mismatched_guard_policy_before_topology_work() {
             toniator_patterns::MazeLimits::default(),
             &|| false,
         )
-        .expect_err("accepted family rejects a guardless request")
+        .expect_err("accepted family explicit guard policy differs from request")
         .path(),
-        "maze.coverage.guard_steps"
+        "maze.coverage.family_guard_steps"
     );
     assert_eq!(
         toniator_patterns::evaluate_typed_maze_walls_from_family_cancellable(
@@ -655,8 +688,10 @@ fn triangular_recursive_backtracker_derives_conventional_wall_maze() {
 ///
 /// This artifact-scale headless regression exercises both the regular two-guide and aligned
 /// 0/60/120 three-guide families. It proves family coverage, not a renderer crop: all and only
-/// in-canvas evaluated sites remain inspectable maze source authority, and every bounded face in
+/// requested Euclidean guard-domain sites remain inspectable maze source authority, and every bounded face in
 /// the selected connected component remains an emitted maze cell.
+/// # Panics
+/// Panics if requested Euclidean site authority, cell vertices or wall provenance is incomplete.
 #[test]
 fn artifact_scale_maze_core_preserves_inclusive_candidate_site_authority() {
     for (name, definition) in [("square", grid()), ("triangular", triangular_grid())] {
@@ -677,12 +712,26 @@ fn artifact_scale_maze_core_preserves_inclusive_candidate_site_authority() {
             &|| false,
         )
         .expect("artifact-scale maze evaluates");
+        let margin = request.support_radius
+            + toniator_patterns::ANTIALIAS_MARGIN
+            + f64::from(request.guard_steps)
+                * toniator_patterns::maximum_emitted_guide_spacing(
+                    &plan.family,
+                    &request.canvas,
+                    &request.density,
+                )
+                .expect("finite requested guide spacing");
         let candidates = family
             .site_set()
             .iter()
             .filter(|site| {
-                (0.0..=request.canvas.width).contains(&site.position.x)
-                    && (0.0..=request.canvas.height).contains(&site.position.y)
+                let dx = (-site.position.x)
+                    .max(site.position.x - request.canvas.width)
+                    .max(0.0);
+                let dy = (-site.position.y)
+                    .max(site.position.y - request.canvas.height)
+                    .max(0.0);
+                dx.hypot(dy) <= margin
             })
             .map(|site| site.id)
             .collect::<BTreeSet<_>>();
@@ -692,12 +741,13 @@ fn artifact_scale_maze_core_preserves_inclusive_candidate_site_authority() {
                 .map(|site| site.source.id)
                 .collect::<BTreeSet<_>>(),
             candidates,
-            "{name} retains every inclusive family site as candidate source authority"
+            "{name} retains exactly the Euclidean requested guard-site domain"
         );
-        assert!(maze.source_sites.iter().all(|site| {
-            (0.0..=request.canvas.width).contains(&site.source.position.x)
-                && (0.0..=request.canvas.height).contains(&site.source.position.y)
-        }));
+        assert!(
+            maze.source_sites
+                .iter()
+                .any(|site| site.source.scope == toniator_geometry::SiteScope::Guard)
+        );
         let source_vertices = maze
             .source_sites
             .iter()
@@ -742,9 +792,11 @@ fn artifact_scale_maze_core_preserves_inclusive_candidate_site_authority() {
 ///
 /// This regression keeps the centered zero-phase origin and floating-point boundary snap
 /// together: ordinary and 0/60/120 grids retain their established candidate counts, every exact
-/// canvas-edge candidate remains a selected maze-cell vertex, true guard rows stay out of maze
+/// canvas-edge candidate remains a selected maze-cell vertex, true requested guard rows remain in maze
 /// authority, an authored translation can place the triangular lattice on the top edge without
 /// losing its recovered intersections, and a broader cached family replays the same maze identity.
+/// # Panics
+/// Panics if numerical snapping loses canvas sites or broader cache reuse changes exact requested topology.
 #[test]
 fn artifact_scale_intersections_snap_only_numerical_canvas_boundary_noise() {
     for (name, definition, width, height, expected_count, expected_boundary_count) in [
@@ -824,9 +876,12 @@ fn artifact_scale_intersections_snap_only_numerical_canvas_boundary_noise() {
         )
         .expect("artifact maze evaluates");
         assert_eq!(
-            maze.source_sites.len(),
+            maze.source_sites
+                .iter()
+                .filter(|site| site.source.scope == toniator_geometry::SiteScope::Canvas)
+                .count(),
             expected_count,
-            "{name} maze excludes guards"
+            "{name} maze preserves canvas sites alongside its requested guards"
         );
         let used = maze
             .cells
@@ -837,10 +892,11 @@ fn artifact_scale_intersections_snap_only_numerical_canvas_boundary_noise() {
             .source_sites
             .iter()
             .filter(|site| {
-                site.source.position.x == 0.0
-                    || site.source.position.x == width
-                    || site.source.position.y == 0.0
-                    || site.source.position.y == height
+                site.source.scope == toniator_geometry::SiteScope::Canvas
+                    && (site.source.position.x == 0.0
+                        || site.source.position.x == width
+                        || site.source.position.y == 0.0
+                        || site.source.position.y == height)
             })
             .map(|site| site.id)
             .collect::<BTreeSet<_>>();
@@ -1391,6 +1447,69 @@ fn maze_realizer_limits_and_cancellation_are_atomic() {
             .path(),
         "evaluation.cancelled"
     );
+}
+
+/// Preserves unresolved graph nodes as ordinary circles with their source identity and width basis.
+/// # Panics
+/// Panics if singleton realization drops nodes, substitutes strokes, or changes owned/borrowed output.
+#[test]
+fn unresolved_connections_realize_editable_singleton_circles() {
+    let program = ConnectionProgram::NearestLinks {
+        adjacency: ConnectionAdjacencyIntent {
+            maximum_degree: 2,
+            maximum_distance: 0.001,
+        },
+    };
+    let evaluated = connections(&grid(), &program).expect("bounded disconnected graph evaluates");
+    assert!(evaluated.paths.paths.is_empty());
+    assert!(!evaluated.paths.isolated_points.is_empty());
+    let response = StrokeResponse {
+        minimum_thickness: 0.75,
+        maximum_thickness: 0.75,
+        bias: 0.0,
+    };
+    let borrowed = realize(&evaluated, response, usize::MAX, usize::MAX, &|| false).unwrap();
+    assert!(borrowed.strokes.is_empty());
+    assert_eq!(
+        borrowed.isolated_points.len(),
+        evaluated.paths.isolated_points.len()
+    );
+    for (node, mark) in evaluated
+        .paths
+        .isolated_points
+        .iter()
+        .zip(&borrowed.isolated_points)
+    {
+        let toniator_geometry::CanonicalMark::Circle {
+            source_site_id,
+            center,
+            radius,
+            scope,
+            provenance,
+            ..
+        } = mark
+        else {
+            panic!("singleton is an ordinary circle");
+        };
+        assert_eq!(*source_site_id, node.id);
+        assert_eq!(*center, node.position);
+        assert_eq!(*radius, 0.75 * node.nominal_cell_basis.diameter() / 2.0);
+        assert_eq!(*scope, node.scope);
+        assert_eq!(*provenance, node.provenance);
+    }
+    let owned = realize_owned_connection_canonical_strokes_cancellable(
+        evaluated.paths,
+        &white_source(),
+        &request().canvas,
+        SourceMapping::canonical(SourceMappingComponent::Luminance),
+        response,
+        PathStrokeStyle::default(),
+        usize::MAX,
+        usize::MAX,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(owned, borrowed);
 }
 
 /// Proves consuming connection and maze realization preserves borrowed output identity exactly.

@@ -23,6 +23,7 @@ pub use streaming_png::{
 };
 mod svg_clip;
 mod svg_join;
+mod svg_source_alpha;
 mod vector_occupancy;
 pub use vector_occupancy::{
     VectorOccupancyMeasurement, VectorOccupancyPrecision, measure_geometry_vector_occupancy,
@@ -5287,7 +5288,7 @@ fn write_stage5_svg(
         let color = color_hex(&layer.color);
         let opacity = compact_number(layer.color.alpha * layer.opacity);
         document.push_str(&format!("<g id=\"channel-{}\" clip-path=\"url(#canvas-clip)\" fill=\"{color}\" fill-opacity=\"{opacity}\">\n", layer.channel_id.0));
-        write_svg_outputs(&mut document, layer, false, &scene.canvas, join)?;
+        write_svg_outputs(&mut document, layer, false, &mut svg_source_alpha::Transfer::default(), &scene.canvas, join)?;
         document.push_str("</g>\n");
     }
     document.push_str("</svg>\n");
@@ -5298,7 +5299,8 @@ fn write_stage5_svg(
 ///
 /// RGB adds premultiplied linear channel colors and alpha with saturation; CMYK applies its
 /// fixed-transmittance equations. Both reference live unfiltered channels in the original frame.
-/// SourceColorAlpha retains ordinary ordered source-over geometry.
+/// SourceColorAlpha transfers each live source paint to an affine linear-light encoding,
+/// retains ordered source-over, then applies one inverse transfer; opaque-only exports bypass it.
 ///
 /// # Errors
 /// Returns shared SVG cancellation, precision, allocation, or explicit work-limit diagnostics.
@@ -5314,6 +5316,9 @@ fn write_modeled_svg(
         HalftoneChannelModel::Cmyk => "Toniator CMYK halftone",
         HalftoneChannelModel::SourceColorAlpha => "Toniator source-colored halftone",
     };
+    let transfer_enabled = model == HalftoneChannelModel::SourceColorAlpha
+        && svg_source_alpha::needs_transfer(scene, join)?;
+    let mut source_transfer = svg_source_alpha::Transfer::new(scene, transfer_enabled, join)?;
     let filtered = model != HalftoneChannelModel::SourceColorAlpha;
     let reference_namespace = if filtered {
         " xmlns:xlink=\"http://www.w3.org/1999/xlink\""
@@ -5329,6 +5334,9 @@ fn write_modeled_svg(
     match model {
         HalftoneChannelModel::Rgb => write_rgb_svg_filter_definitions(&mut document, scene),
         HalftoneChannelModel::Cmyk => write_cmyk_svg_filter_definitions(&mut document, scene),
+        HalftoneChannelModel::SourceColorAlpha if source_transfer.enabled() => {
+            svg_source_alpha::write_filters(&mut document, scene, &source_transfer, join)?;
+        }
         HalftoneChannelModel::SourceColorAlpha => {}
     }
     document.push_str("</defs>\n");
@@ -5345,10 +5353,13 @@ fn write_modeled_svg(
         };
         document.push_str(&format!("<g id=\"{id}\" filter=\"url(#{filter})\">\n"));
     }
-    for layer in &scene.layers {
-        write_svg_channel_group(&mut document, layer, &scene.canvas, join)?;
+    if source_transfer.enabled() {
+        document.push_str("<g id=\"source-alpha-composition\" filter=\"url(#source-alpha-encode)\">\n");
     }
-    if filtered {
+    for layer in &scene.layers {
+        write_svg_channel_group(&mut document, layer, &mut source_transfer, &scene.canvas, join)?;
+    }
+    if filtered || source_transfer.enabled() {
         document.push_str("</g>\n");
     }
     document.push_str("</g>\n");
@@ -5424,12 +5435,13 @@ fn write_cmyk_svg_filter_definitions(document: &mut String, scene: &RenderScene)
 /// Serializes one live unfiltered modeled channel with unchanged local paint and visibility.
 /// Original-frame pointwise RGB/CMYK inputs are bounded by their explicit filter regions and the
 /// final outer canvas clip; no redundant per-channel clip resamples coverage. SourceColorAlpha
-/// keeps its existing unfiltered markup and per-mark opacity.
+/// retains live source paint and per-mark opacity, with pointwise transfer only when required.
 /// # Errors
 /// Returns shared SVG cancellation, precision, allocation, or explicit work-limit diagnostics.
 fn write_svg_channel_group(
     document: &mut String,
     layer: &RenderLayer,
+    source_transfer: &mut svg_source_alpha::Transfer,
     canvas: &CanvasSpec,
     join: &mut svg_join::SvgJoin<'_>,
 ) -> Result<(), RenderError> {
@@ -5443,7 +5455,7 @@ fn write_svg_channel_group(
         layer.channel_id.0,
         style.unwrap_or_default(),
     ));
-    write_svg_outputs(document, layer, true, canvas, join)?;
+    write_svg_outputs(document, layer, true, source_transfer, canvas, join)?;
     document.push_str("</g>\n");
     Ok(())
 }
@@ -5453,6 +5465,7 @@ fn write_svg_channel_group(
 /// Paint-bearing or translucent outputs flush the current run before their
 /// original ordered serializer is called. Every output retains its ordered ordinal in primitive
 /// IDs, including empty outputs; paint and primitive enumeration remain local to that output.
+/// Transferred source paint stays per-primitive so live edits retain ordered linear-light composition.
 ///
 /// # Errors
 /// Returns cancellation, work-limit, precision, or geometry diagnostics.
@@ -5460,6 +5473,7 @@ fn write_svg_outputs(
     document: &mut String,
     layer: &RenderLayer,
     modeled: bool,
+    source_transfer: &mut svg_source_alpha::Transfer,
     canvas: &CanvasSpec,
     join: &mut svg_join::SvgJoin<'_>,
 ) -> Result<(), RenderError> {
@@ -5467,8 +5481,10 @@ fn write_svg_outputs(
     let mut run_ordinal = 0_usize;
     for (output_ordinal, output) in layer.outputs.iter().enumerate() {
         join.check()?;
-        let eligible =
-            layer.color.alpha == 1.0 && layer.opacity == 1.0 && output.primitive_paints.is_none();
+        let eligible = !source_transfer.enabled()
+            && layer.color.alpha == 1.0
+            && layer.opacity == 1.0
+            && output.primitive_paints.is_none();
         if eligible {
             run.push(output.geometry());
             continue;
@@ -5491,6 +5507,7 @@ fn write_svg_outputs(
             output_ordinal,
             modeled.then_some(layer),
             modeled.then_some(output),
+            source_transfer,
             canvas,
             join,
         )?;
@@ -5512,7 +5529,8 @@ fn write_svg_outputs(
 /// This final consumer intersects closed fills with the canvas, omits empty/zero-radius
 /// geometry, and preserves output-ordinal/primitive-index IDs, paint indices, fill rules, and order.
 /// Curve coordinates retain roundtrip precision and canonical cubic controls;
-/// partial circles retain their original radius in local relative arcs.
+/// partial circles retain their original radius in local relative arcs. Source-alpha transfer
+/// attaches to the editable primitive itself; its unmodified fill remains source-color authority.
 ///
 /// # Errors
 /// Returns cancellation, work-limit, allocation, closure, or precision diagnostics before publication.
@@ -5527,6 +5545,7 @@ fn write_svg_geometry(
     output_ordinal: usize,
     layer: Option<&RenderLayer>,
     output: Option<&RenderOutputLayer>,
+    source_transfer: &mut svg_source_alpha::Transfer,
     canvas: &CanvasSpec,
     join: &mut svg_join::SvgJoin<'_>,
 ) -> Result<(), RenderError> {
@@ -5561,11 +5580,12 @@ fn write_svg_geometry(
                     let id = layer.map_or_else(String::new, |_| {
                         format!(" id=\"channel-{channel_id}-output-{output_ordinal}-mark-{index}\"")
                     });
+                    let transfer = source_transfer.attribute();
                     write_svg_circle_geometry(
                         document,
                         mark.center,
                         mark.radius,
-                        &format!("{id}{paint}{opacity}"),
+                        &format!("{id}{paint}{opacity}{transfer}"),
                         join,
                     )?;
                 }
@@ -5596,8 +5616,9 @@ fn write_svg_geometry(
                         },
                     );
                     match mark {
- CanonicalMark::DeferredPath(_) => {},
+                        CanonicalMark::DeferredPath(_) => {},
                         CanonicalMark::Circle { center, radius, .. } => {
+                            let transfer = source_transfer.attribute();
                             let id = layer.map_or_else(String::new, |_| {
                                 format!(" id=\"channel-{channel_id}-output-{output_ordinal}-mark-{index}\"")
                             });
@@ -5605,7 +5626,7 @@ fn write_svg_geometry(
                                 document,
                                 *center,
                                 *radius,
-                                &format!("{id}{paint} fill-rule=\"evenodd\"{opacity}"),
+                                &format!("{id}{paint}{transfer} fill-rule=\"evenodd\"{opacity}"),
                                 join,
                             )?;
                         }
@@ -5618,11 +5639,12 @@ fn write_svg_geometry(
                             if data.is_empty() {
                                 continue;
                             }
+                            let transfer = source_transfer.attribute();
                             let id = layer.map_or_else(String::new, |_| {
                                 format!(" id=\"channel-{channel_id}-output-{output_ordinal}-mark-{index}\"")
                             });
                             document.push_str(&format!(
-                                "<path{id} d=\"{data}\"{paint} fill-rule=\"{}\"{opacity}/>\n",
+                                "<path{id} d=\"{data}\"{paint}{transfer} fill-rule=\"{}\"{opacity}/>\n",
                                 match mark.fill_rule {
                                     CanonicalFillRule::EvenOdd => "evenodd",
                                     CanonicalFillRule::NonZero => "nonzero",
@@ -5653,8 +5675,9 @@ fn write_svg_geometry(
                             compact_number(value.color.alpha * value.opacity)
                         )
                     });
+                    let transfer = source_transfer.attribute();
                     document.push_str(&format!(
-                        "<path id=\"{id}\" d=\"{data}\" fill-rule=\"nonzero\"{paint}/>\n"
+                        "<path id=\"{id}\" d=\"{data}\" fill-rule=\"nonzero\"{paint}{transfer}/>\n"
                     ));
                 }
             }
@@ -5680,7 +5703,8 @@ fn write_svg_geometry(
                             compact_number(paint.alpha * value.opacity)
                         )
                     });
-                    document.push_str(&format!("<path id=\"channel-{channel_id}-output-{output_ordinal}-region-{index}\" d=\"{data}\" fill-rule=\"nonzero\"{paint}/>\n"));
+                    let transfer = source_transfer.attribute();
+                    document.push_str(&format!("<path id=\"channel-{channel_id}-output-{output_ordinal}-region-{index}\" d=\"{data}\" fill-rule=\"nonzero\"{paint}{transfer}/>\n"));
                 }
             }
         }
@@ -5901,6 +5925,7 @@ mod ton013_svg_circle_serialization_tests {
             0,
             Some(layer),
             Some(output),
+            &mut svg_source_alpha::Transfer::default(),
             &canvas,
             &mut join,
         )

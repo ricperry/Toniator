@@ -17,6 +17,9 @@ use toniator_engine::evaluate_with_limits;
 mod components;
 mod controller;
 #[cfg(test)]
+mod advanced_status_tests;
+
+#[cfg(test)]
 mod current_test_fixtures;
 mod document_presets;
 mod main_view_state;
@@ -54,6 +57,13 @@ mod view_models;
 mod viewport_paintable;
 mod viewport_request;
 mod wizard_guides;
+mod wizard_preview;
+mod save_destination;
+mod numeric_presentation;
+use numeric_presentation::*;
+mod wizard_state;
+use wizard_preview::*;
+use wizard_state::*;
 mod wizard_validation;
 #[cfg(test)]
 mod wizard_workflow_tests;
@@ -194,6 +204,8 @@ const WIZARD_IMAGE_RESOURCE_PATHS: [&str; 19] = [
     "/com/silentbutdigital/Toniator/preset-icons/two-guide-cells-uniform-offset.svg",
     "/com/silentbutdigital/Toniator/preset-icons/two-guide-maze.svg",
 ];
+/// Shares distinct Help and About destinations between the public menu and its route assertions.
+const HELP_MENU_ITEMS: &[(&str, &str)] = &[("Help", "app.help"), ("About Toniator", "app.about")];
 /// Defines the actual grouped secondary menu; New/Open remain in the persistent split action.
 const MAIN_MENU_SECTIONS: &[&[(&str, &str)]] = &[
     &[("Save", "app.save"), ("Save As…", "app.save-as")],
@@ -203,10 +215,7 @@ const MAIN_MENU_SECTIONS: &[&[(&str, &str)]] = &[
     ],
     &[("Animation settings…", "app.animation-settings")],
     &[("Close", "app.close"), ("Exit", "app.exit")],
-    &[
-        ("Help and feedback…", "app.help"),
-        ("About Toniator", "app.help"),
-    ],
+    HELP_MENU_ITEMS,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1643,9 +1652,42 @@ struct AdvancedSettingsSurface {
     recalibrate: gtk::Button,
     apply: gtk::Button,
     calibration_task: Option<AdvancedCalibrationTask>,
+    // Runtime presentation ownership only; private/main document authority remains in history.
+    calibration_notice_revision: Option<Revision>,
     scheduler: Arc<EvaluationScheduler>,
     preview_submission: Option<u64>,
     preview_bridge_stop: Arc<AtomicBool>,
+}
+
+/// Gives calibration activity/results priority over passive preview labels for the same draft.
+/// A real history edit (including Undo/Redo) advances revision and permits new preview guidance;
+/// this presentation-only rule never changes cancellation, document or scheduler authority.
+fn advanced_preview_may_set_status(
+    calibration_pending: bool,
+    calibration_notice_revision: Option<Revision>,
+    current_revision: Revision,
+) -> bool {
+    !calibration_pending && calibration_notice_revision != Some(current_revision)
+}
+
+impl AdvancedSettingsSurface {
+    /// Reports whether passive preview activity owns the shared modal status label.
+    /// # Panics
+    /// Panics if a caller still holds a mutable private-history borrow.
+    fn preview_may_set_status(&self) -> bool {
+        advanced_preview_may_set_status(
+            self.calibration_task.is_some(),
+            self.calibration_notice_revision,
+            self.draft.borrow().revision(),
+        )
+    }
+
+    /// Refreshes preview guidance without hiding pending or just-completed calibration notices.
+    /// # Panics
+    /// Panics if a caller still holds a mutable private-history borrow.
+    fn set_preview_status(&self, message: &str) {
+        if self.preview_may_set_status() { self.status.set_label(message); }
+    }
 }
 
 /// Selects private forced measurement or missing-only preparation followed by atomic Apply.
@@ -1671,104 +1713,8 @@ struct AdvancedCalibrationTask {
     publication: AdvancedCalibrationPublication,
 }
 
-/// Holds one modal Pattern Wizard clone and its independent canonical preview route.
-///
-/// The surface captures a stable target and compact candidate at open. Its history, source proxy,
-/// tickets, texture, and widget state never alter the main workspace until its explicit Apply.
-struct PatternWizardSurface {
-    shapes: shape_library::State,
-    guide_overlay: wizard_guides::Overlay,
-    scatter_memory: scatter_memory::Memory,
-    validation: wizard_validation::Validation,
-    epoch: u64,
-    window: gtk::Window,
-    draft: Rc<RefCell<DocumentHistory>>,
-    initial_document: Document,
-    initial_workspace_revision: Revision,
-    target: InspectorTarget,
-    candidate: Option<String>,
-    captured_library_root: Option<PathBuf>,
-    captured_library_fingerprints: BTreeMap<String, PersonalLibraryFingerprint>,
-    editing_started: bool,
-    starting_new: bool,
-    gallery_cards: BTreeMap<String, gtk::ToggleButton>,
-    current_pattern_card: gtk::ToggleButton,
-    gallery_panel: gtk::ScrolledWindow,
-    page_panel: gtk::Box,
-    page_scroll: gtk::ScrolledWindow,
-    content_scroll: gtk::ScrolledWindow,
-    preview_source: WizardPreviewSource,
-    picture: gtk::Picture,
-    preview_description: gtk::Label,
-    spinner: gtk::Spinner,
-    preview_status: gtk::Label,
-    preview_details: preview_diagnostics_view::Controls,
-    status: gtk::Label,
-    breadcrumb: gtk::Label,
-    page: gtk::Box,
-    back: gtk::Button,
-    review: gtk::Button,
-    cancel: gtk::Button,
-    edit: gtk::Button,
-    new: gtk::Button,
-    undo: gtk::Button,
-    redo: gtk::Button,
-    apply: gtk::Button,
-    route: Vec<WizardRoutePage>,
-    route_index: usize,
-    transition: Option<VariantTransitionDraft>,
-    transition_invalid_control: Option<gtk::Widget>,
-    text_inputs: Vec<WizardTextInput>,
-    replacing_page: bool,
-    site_use_filter: Option<WizardSiteUseFilterDraft>,
-    ordered_output_focus: Option<PatternOutputLayerId>,
-    recipe_control_focus: Option<WizardRecipeControlFocus>,
-    dropdown_action_generation: u64,
-    restoring_dropdown_selection: bool,
-    nested_focus_controls: BTreeMap<NestedEditorFocusToken, gtk::Widget>,
-    scheduler: Arc<EvaluationScheduler>,
-    preview_submission: Option<u64>,
-    preview_session: Option<DocumentSession>,
-    preview_bridge_stop: Arc<AtomicBool>,
-    preview_bridge: Option<thread::JoinHandle<()>>,
-    invoking_edit: gtk::Button,
-    gallery: gtk::FlowBox,
-    calibration_task: Option<WizardCalibrationTask>,
-}
 
-/// Retains one terminal Wizard calibration and its private publication candidate.
-struct WizardCalibrationTask {
-    id: calibration_preparation::TaskId,
-    epoch: u64,
-    workspace_generation: u64,
-    base_document: Document,
-    base_revision: Revision,
-    candidate_document: Document,
-    candidate_revision: Revision,
-    cancelled: Arc<AtomicBool>,
-    publication: WizardCalibrationPublication,
-}
 
-/// Selects which already captured private candidate consumes one accepted calibration result.
-///
-/// Large owned history snapshots stay boxed so this short-lived routing tag remains compact.
-enum WizardCalibrationPublication {
-    DraftApply,
-    GalleryApply {
-        target: InspectorTarget,
-        candidate_id: String,
-        captured_document: Box<Document>,
-        draft: Box<DocumentHistory>,
-    },
-    PatternSave {
-        draft: Box<PatternSaveDraft>,
-        action: PatternSaveAction,
-        name: String,
-        dialog: gtk::Window,
-        status: gtk::Label,
-        actions: gtk::Box,
-    },
-}
 
 /// Retains a structural inspector command until its matching calibration set is ready to publish.
 struct PendingInspectorCalibration {
@@ -1795,63 +1741,8 @@ struct InspectorCalibrationRequest {
     focus: Option<InspectorFocusIdentity>,
 }
 
-impl Drop for PatternWizardSurface {
-    /// Cancels private evaluation and its event bridge without waiting on GTK.
-    ///
-    /// The application retains the dedicated worker, but no accepted cache or old bridge crosses
-    /// this modal lifetime. Already queued GTK events retain their old epoch and remain stale.
-    fn drop(&mut self) {
-        self.preview_bridge_stop.store(true, Ordering::Release);
-        self.scheduler.cancel_and_clear();
-        if let Some(task) = self.calibration_task.take() {
-            task.cancelled.store(true, Ordering::Release);
-        }
-        if let Some(bridge) = self
-            .preview_bridge
-            .take()
-            .filter(|bridge| bridge.is_finished())
-        {
-            let _ = bridge.join();
-        }
-    }
-}
 
-/// Identifies how one live wizard text entry projects into existing domain command authority.
-///
-/// Descriptor inputs are probed against a disposable private history before publication. Compound
-/// transition values remain frontend proposals until their complete transition is finalized by the
-/// domain. The optional switch is GTK presentation state and never becomes a second persisted value.
-#[derive(Clone)]
-enum WizardTextInputKind {
-    DescriptorFinite(PropertyDescriptor),
-    DescriptorU32(PropertyDescriptor),
-    DescriptorOptionalFinite {
-        descriptor: PropertyDescriptor,
-        enabled: gtk::Switch,
-    },
-    TransitionFinite {
-        field: PropertyFieldId,
-        target: PropertyTarget,
-    },
-    TransitionU32 {
-        field: PropertyFieldId,
-        target: PropertyTarget,
-    },
-}
 
-/// Retains one current-card text control and its local accessible error presentation.
-///
-/// Entries are discarded before their page widgets are removed, which disarms delayed focus-leave
-/// callbacks from stale controls. Raw text stays in the live entry until a validated commit succeeds.
-#[derive(Clone)]
-struct WizardTextInput {
-    label: gtk::Label,
-    entry: gtk::Entry,
-    displayed_text: String,
-    error: gtk::Label,
-    description: String,
-    kind: WizardTextInputKind,
-}
 
 /// Owns the transient Pattern Library management window and its presentation-only rows.
 ///
@@ -1868,29 +1759,6 @@ struct PatternLibrarySurface {
     last_trash: Option<PersonalLibraryTrashToken>,
 }
 
-/// Captures one wizard draft and its personal-library identity at Save Pattern
-/// dialog creation time.
-///
-/// The recipe is cloned from the private wizard history. The captured root and
-/// fingerprint are never replaced by a later scan; an explicit Reload action
-/// must create a new capture before Save Changes can target the record again.
-#[derive(Clone)]
-struct PatternSaveDraft {
-    epoch: u64,
-    recipe: PatternDefinitionRecipe,
-    calibration_document: Document,
-    calibration_channel: Option<ChannelId>,
-    saved_calibration: Option<toniator_domain::SavedCalibration>,
-    workspace_generation: u64,
-    base_document: Document,
-    base_revision: Revision,
-    candidate_revision: Revision,
-    candidate: Option<String>,
-    origin: Option<PresetOrigin>,
-    current_name: Option<String>,
-    captured_root: Option<PathBuf>,
-    captured_fingerprint: Option<PersonalLibraryFingerprint>,
-}
 
 /// Holds the startup or refreshed layered catalog projection and its writable
 /// personal-library capture for app-owned state installation.
@@ -1903,76 +1771,10 @@ struct LayeredCatalogInitialization {
     fingerprints: BTreeMap<String, PersonalLibraryFingerprint>,
 }
 
-/// Identifies one recipe-structural control across a capability-driven card rebuild.
-///
-/// This transient focus token carries no recipe value or command authority. It prevents the key
-/// event that changes a rebuilt dropdown from falling through to the footer's Next/Review button.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WizardRecipeControlFocus {
-    GuideCount,
-    SiteGeneration,
-    Construction(usize),
-    ConstructionMethod(usize),
-    Descriptor(PropertyTarget, PropertyFieldId),
-    TangentTone(PropertyTarget),
-    ReferenceCollection(PropertyTarget, PropertyFieldId, usize),
-    AppendReferenceCollection(PropertyTarget, PropertyFieldId),
-    SiteUseFilter(PropertyTarget),
-    SiteUseFilterTarget(PropertyTarget),
-}
 
-/// Identifies the latest deferred dropdown action on one stable wizard card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct WizardDropdownActionToken {
-    generation: u64,
-    route_index: usize,
-}
 
-/// Holds one incomplete site-use filter selection outside document and history authority.
-///
-/// A dependent filter is not materialized until the artist explicitly chooses one domain-advertised
-/// compatible output, so the wizard never fabricates a reference or publishes partial filter state.
-#[derive(Clone, Debug)]
-struct WizardSiteUseFilterDraft {
-    descriptor: PropertyDescriptor,
-    kind: SiteUseFilterKind,
-    target: Option<PatternOutputLayerId>,
-}
 
-/// Names one stable capability-derived private editing page.
-///
-/// This presentation enum never contains a preset identity, document ID, command, or mutable
-/// value. The route calculator alone maps current capability and recipe facts to this ordering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WizardRoutePage {
-    /// Presents the domain-owned construction family choice for a new private recipe.
-    PatternFamily,
-    /// Presents family-specific construction, transforms, and coverage controls.
-    FamilySettings,
-    /// Presents site-product, cadence, collection, and site-use controls.
-    SiteGeneration,
-    /// Presents output response, resource, paint, visibility, and ordered-output controls.
-    Rendering,
-    GridArrangement,
-    GuideLayout,
-    Distribution,
-    ParametricForm,
-    SiteSource,
-    SiteUse,
-    Marks,
-    ConnectionsMaze,
-    Paths,
-    Regions,
-    Review,
-}
 
-/// Names the one visible wizard surface state for action and button-sensitivity projection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WizardNavigationPage {
-    Gallery,
-    Route(WizardRoutePage),
-    Review,
-}
 
 /// Projects the wizard action refresh owner from the visible surface before considering route history.
 ///
@@ -3639,15 +3441,6 @@ fn recompute_wizard_route(
     (new_route, index)
 }
 
-/// Holds the only source admitted to a Pattern Wizard preview evaluation.
-///
-/// A ready value holds the immutable neutral SVG with the captured source ID. An unavailable value
-/// is visible only inside the private modal and never causes a live-artwork fallback.
-#[derive(Clone)]
-enum WizardPreviewSource {
-    Ready { source: ResolvedSource },
-    Unavailable(String),
-}
 
 /// Holds the only source admitted to an Advanced Settings preview evaluation.
 ///
@@ -5597,7 +5390,7 @@ fn record_editor_failure_session(
     .into();
     surface
         .preview_details
-        .fail(&key, diagnostic, context, &surface.status);
+        .fail(&key, diagnostic, context, Some(&surface.status));
 }
 
 /// Records a Wizard failure against the actual evaluation projection and private draft revision.
@@ -5661,7 +5454,7 @@ fn record_wizard_failure_context(
     }
     surface
         .preview_details
-        .fail(&key, diagnostic, context, &surface.preview_status);
+        .fail(&key, diagnostic, context, Some(&surface.preview_status));
 }
 
 /// Records an Advanced failure against the actual private draft/proxy and selected frame.
@@ -5691,7 +5484,7 @@ fn record_advanced_failure(surface: &AdvancedSettingsSurface, diagnostic: Previe
     }
     surface
         .preview_details
-        .fail(&key, diagnostic, context, &surface.status);
+        .fail(&key, diagnostic, context, surface.preview_may_set_status().then_some(&surface.status));
 }
 
 /// Admits only the live private epoch and actual scheduler instance, clearing pending/spinner once.
@@ -7503,72 +7296,6 @@ fn inspector_field_label(field: PropertyFieldId) -> String {
         PropertyFieldId::AlongParametricPhase => "Point offset on curve".into(),
     }
 }
-
-/// Projects authoritative density into the inverse artist-facing pattern-size scale.
-///
-/// Size `1.0` is the source-size-dependent document default. Values below one
-/// make a finer pattern, while values above one produce larger, coarser repeated
-/// geometry. Other finite scalar fields pass through unchanged.
-///
-/// # Errors
-///
-/// Returns domain canvas validation or a finite-positive diagnostic when the
-/// density authority cannot be represented as an artist-facing feature size.
-fn artist_numeric_value(
-    document: &Document,
-    field: PropertyFieldId,
-    authority_value: f64,
-) -> Result<f64, String> {
-    if field != PropertyFieldId::Density {
-        return Ok(authority_value);
-    }
-    if !authority_value.is_finite() || authority_value <= 0.0 {
-        return Err("Pattern density must be a finite number greater than zero.".to_owned());
-    }
-    let default = DensityMetric2D::default_for_canvas(document.canvas())
-        .map_err(|error| error.to_string())?
-        .density;
-    let size = default / authority_value;
-    if !size.is_finite() || size <= 0.0 {
-        return Err("Feature size must be a finite number greater than zero.".to_owned());
-    }
-    Ok(size)
-}
-
-/// Smallest artist-facing Feature size accepted by interactive numeric edits.
-const MINIMUM_FEATURE_SIZE: f64 = 0.01;
-
-/// Converts an artist-facing feature size back into density authority.
-///
-/// Pattern aspect and all unrelated scalar fields pass through unchanged; the
-/// returned density remains the sole value sent through document history and
-/// into canonical evaluation.
-///
-/// # Errors
-///
-/// Returns domain canvas validation or a finite-positive diagnostic when the
-/// requested size is below 0.01 or cannot produce valid density authority.
-fn authority_numeric_value(
-    document: &Document,
-    field: PropertyFieldId,
-    artist_value: f64,
-) -> Result<f64, String> {
-    if field != PropertyFieldId::Density {
-        return Ok(artist_value);
-    }
-    if !artist_value.is_finite() || artist_value < MINIMUM_FEATURE_SIZE {
-        return Err("Feature size must be a finite number at least 0.01.".to_owned());
-    }
-    let default = DensityMetric2D::default_for_canvas(document.canvas())
-        .map_err(|error| error.to_string())?
-        .density;
-    let density = default / artist_value;
-    if !density.is_finite() || density <= 0.0 {
-        return Err("Feature size produces an invalid pattern density.".to_owned());
-    }
-    Ok(density)
-}
-
 /// Returns artist-facing guidance for one typed pattern setting.
 ///
 /// Applicability, bounds, choices, and command behavior remain descriptor and domain authority;
@@ -8615,6 +8342,7 @@ fn reconcile_descriptor_components(
             },
         );
         let presented_f64 = presented_inspector_f64(state, &value);
+        let presented_text = presented_inspector_text(state, &value);
         let mut retained = {
             let mut app_state = state.borrow_mut();
             app_state.syncing_inspector = true;
@@ -8625,7 +8353,7 @@ fn reconcile_descriptor_components(
         let updated = retained.as_mut().is_some_and(|component| {
             component.endpoint == endpoint
                 && component.audience == audience
-                && update_descriptor_component(component, &value, presented_f64)
+                && update_descriptor_component(component, &value, presented_f64, presented_text.as_deref())
         });
         {
             let mut app_state = state.borrow_mut();
@@ -8833,6 +8561,24 @@ fn presented_inspector_f64(
     artist_numeric_value(document, value.descriptor.field, *authority_value).ok()
 }
 
+/// Formats one immutable inspector scalar with an exact canonical-density equivalence proof.
+/// Missing workspace/non-scalar state retains the existing raw-value fallback; no model value changes.
+fn presented_inspector_text(state: &Rc<RefCell<AppState>>, value: &PropertyCurrentValue) -> Option<String> {
+    let PropertyCurrentValueKind::FiniteF64(authority) = value.value else { return None; };
+    let app = state.borrow();
+    let document=app.workspace.as_ref()?.document();
+    let receivers=match (app.inspector_runtime.target,value.descriptor.target) {
+        (_,PropertyTarget::Channel(id))=>vec![id],
+        (InspectorTarget::DocumentAll,PropertyTarget::Document)=>authoritative_channel_ids(document),
+        _=>Vec::new(),
+    };
+    if receivers.is_empty() {
+        authority_numeric_text(document,value.descriptor.field,authority).ok()
+    } else {
+        channel_authority_numeric_text(document,value.descriptor.field,authority,&receivers).ok()
+    }
+}
+
 /// Updates a retained scalar descriptor row from its new immutable view value.
 ///
 /// Reference collections intentionally return `false`: their item topology can
@@ -8843,6 +8589,7 @@ fn update_descriptor_component(
     component: &mut DescriptorComponent,
     value: &PropertyCurrentValue,
     presented_f64: Option<f64>,
+    presented_text: Option<&str>,
 ) -> bool {
     if component.value.descriptor != value.descriptor {
         return false;
@@ -8852,7 +8599,7 @@ fn update_descriptor_component(
             if !component.control.has_focus() {
                 set_numeric_control_text(
                     &component.control,
-                    &inspector_numeric_text(value.descriptor.field, presented_f64.unwrap_or(*next)),
+                    presented_text.unwrap_or(&inspector_numeric_text(value.descriptor.field, presented_f64.unwrap_or(*next))),
                 )
             } else {
                 component.control.is::<gtk::Entry>()
@@ -9026,19 +8773,6 @@ fn set_numeric_control_text(control: &gtk::Widget, text: &str) -> bool {
         false
     }
 }
-
-/// Formats main-inspector values without rounding small Feature sizes to zero.
-///
-/// Density remains domain authority; its artist-facing size uses round-trip numeric text.
-/// Other fields retain their existing four-decimal presentation.
-fn inspector_numeric_text(field: PropertyFieldId, value: f64) -> String {
-    if field == PropertyFieldId::Density {
-        value.to_string()
-    } else {
-        format!("{value:.4}")
-    }
-}
-
 /// Links a visible descriptor label to its real interactive GTK control.
 ///
 /// The mnemonic supplies normal keyboard reachability while the explicit
@@ -11763,16 +11497,7 @@ fn reset_wizard_private_draft(state: &Rc<RefCell<AppState>>, epoch: u64) -> Resu
         .as_mut()
         .filter(|surface| surface.epoch == epoch)
         .ok_or_else(|| "Pattern Wizard is no longer open.".to_owned())?;
-    surface.draft = draft;
-    surface.editing_started = false;
-    surface.starting_new = false;
-    surface.route.clear();
-    surface.route_index = 0;
-    surface.transition = None;
-    surface.site_use_filter = None;
-    surface.ordered_output_focus = None;
-    surface.content_scroll.vadjustment().set_value(0.0);
-    surface.page_scroll.vadjustment().set_value(0.0);
+    surface.reset_private_history(draft);
     Ok(())
 }
 
@@ -14205,9 +13930,7 @@ fn wizard_shared_numeric_text(
     }
     let batch = document.channel_scalar_batch(descriptor.field).ok()?;
     Some(if batch.minimum == batch.maximum {
-        artist_numeric_value(document, descriptor.field, batch.minimum)
-            .ok()
-            .map(|value| inspector_numeric_text(descriptor.field, value))
+        channel_authority_numeric_text(document, descriptor.field, batch.minimum, &authoritative_channel_ids(document)).ok()
     } else {
         None
     })
@@ -16939,965 +16662,6 @@ fn commit_wizard_input(
     }
 }
 
-/// Selects existing white presentation styling for forced-black studies without changing model authority.
-/// Sampled SourceColorAlpha paint keeps its existing gray alpha-viewer backing. Native RGBA stays intact.
-fn wizard_preview_backdrop_class(document: &Document) -> &'static str {
-    if document.channel_model() == Some(HalftoneChannelModel::SourceColorAlpha) {
-        PreviewModel::SourceColorAlpha.css_class()
-    } else {
-        PreviewModel::Cmyk.css_class()
-    }
-}
-
-/// Updates only the Wizard picture's existing backdrop classes; document and raster bytes remain immutable.
-fn update_wizard_preview_backdrop(picture: &gtk::Picture, document: &Document) {
-    picture.add_css_class("toniator-viewer");
-    for model in PreviewModel::ALL {
-        picture.remove_css_class(model.css_class());
-    }
-    picture.add_css_class(wizard_preview_backdrop_class(document));
-}
-
-/// Submits the newest wizard draft through an isolated scheduler using the fixed proxy and target.
-///
-/// A newer request supersedes an older ticket and invalidates obsolete construction admission.
-/// The neutral picture never certifies full-document construction or blocks main preview state.
-/// Its native RGBA stays transparent; forced-black studies receive white backing only in GTK presentation.
-fn submit_wizard_preview(state: &Rc<RefCell<AppState>>, epoch: u64) {
-    refresh_wizard_tone_help(state, epoch);
-    let editing = state
-        .borrow()
-        .pattern_wizard
-        .as_ref()
-        .filter(|surface| surface.epoch == epoch)
-        .is_some_and(|surface| !surface.gallery_panel.is_visible());
-    if editing {
-        wizard_validation::request(state, epoch);
-    }
-    let catalog = state.borrow().catalog.clone();
-    {
-        let mut app_state = state.borrow_mut();
-        let fault_hook = app_state.preview_failure_hook.clone();
-        let Some(surface) = app_state
-            .pattern_wizard
-            .as_mut()
-            .filter(|surface| surface.epoch == epoch)
-        else {
-            return;
-        };
-        let document = surface.draft.borrow();
-        let intent = format!(
-            "{}:{:?}",
-            private_preview_intent(
-                surface.epoch,
-                document.revision().0,
-                document.document().project_timing().frame_range().start()
-            ),
-            (surface.gallery_panel.is_visible(), &surface.candidate)
-        );
-        drop(document);
-        if !surface.preview_details.admit(&intent) {
-            return;
-        }
-        if let Some(diagnostic) = take_preview_fault(
-            &fault_hook,
-            "wizard",
-            "prepare",
-            surface.picture.paintable().is_some(),
-        ) {
-            record_wizard_origin_failure(surface, diagnostic);
-            return;
-        }
-        surface.scheduler.cancel_pending();
-        surface.preview_submission = None;
-        surface.validation.invalidate(
-            surface.draft.borrow().document(),
-            surface.draft.borrow().revision().0,
-        );
-        refresh_wizard_action_controls(surface);
-        let WizardPreviewSource::Ready { source, .. } = &surface.preview_source else {
-            let WizardPreviewSource::Unavailable(error) = &surface.preview_source else {
-                unreachable!("wizard preview source has two explicit states")
-            };
-            record_wizard_origin_failure(
-                surface,
-                PreviewDiagnostic::new(PreviewOrigin::Preparation, "preview.wizard.source", error),
-            );
-            return;
-        };
-        surface.preview_session = None;
-        let session = if surface.gallery_panel.is_visible() {
-            wizard_candidate_preview_session(
-                &surface.initial_document,
-                surface.target,
-                &catalog,
-                surface.candidate.as_deref(),
-            )
-        } else {
-            wizard_preview_session(surface.draft.borrow().document(), surface.target)
-        };
-        let density_guidance = session.as_ref().ok().and_then(|session| {
-            wizard_weighted_mark_preview_guidance(session.document(), surface.target)
-        });
-        set_wizard_preview_guidance(surface, density_guidance);
-        let session = match session {
-            Ok(session) => session,
-            Err(error) => {
-                record_wizard_origin_failure(
-                    surface,
-                    PreviewDiagnostic::new(
-                        PreviewOrigin::Preparation,
-                        "preview.wizard.preparation",
-                        &error,
-                    ),
-                );
-                return;
-            }
-        };
-        let target = toniator_engine::PreviewRasterTarget::new(
-            WIZARD_PREVIEW_TARGET_PX,
-            WIZARD_PREVIEW_TARGET_PX,
-        )
-        .expect("fixed Pattern Wizard preview target is valid")
-        .with_background(toniator_engine::RasterBackground::Transparent);
-        let snapshot = session.document_evaluation_snapshot();
-        let request = EvaluationRequest::with_preview_target(snapshot, source.clone(), target)
-            .for_structural_preview();
-        match surface.scheduler.submit(request) {
-            Ok(ticket) => {
-                surface.preview_submission = Some(ticket.value());
-                surface.preview_session = Some(session);
-                surface.spinner.set_visible(true);
-                surface.spinner.start();
-                surface
-                    .preview_status
-                    .set_label("Updating pattern preview…");
-            }
-            Err(error) => {
-                record_wizard_failure(
-                    surface,
-                    session.document(),
-                    PreviewDiagnostic::scheduler(error),
-                );
-            }
-        }
-    };
-}
-
-/// Updates visible and accessible guidance for the neutral structural preview.
-///
-/// Weighted Marks describe artwork-driven density, and strict Visible Mark Margin explains why
-/// Uniform sizing is unavailable. The document remains outside this presentation helper.
-fn set_wizard_preview_guidance(surface: &PatternWizardSurface, guidance: Option<&str>) {
-    let guidance = guidance.unwrap_or(WIZARD_PREVIEW_DESCRIPTION);
-    surface.preview_description.set_label(guidance);
-    surface.preview_description.set_tooltip_text(Some(guidance));
-    surface
-        .preview_description
-        .update_property(&[gtk::accessible::Property::Description(guidance)]);
-    let picture_description = format!("{WIZARD_PREVIEW_PICTURE_DESCRIPTION} {guidance}");
-    surface
-        .picture
-        .set_tooltip_text(Some(picture_description.as_str()));
-    surface
-        .picture
-        .update_property(&[gtk::accessible::Property::Description(
-            picture_description.as_str(),
-        )]);
-}
-
-/// Previews a gallery candidate in a disposable history without editing the wizard or artwork.
-///
-/// The catalog and captured channel target remain authoritative. Gallery samples always start
-/// from the captured artwork, matching Review; unpublished customization cannot leak into them.
-/// With no candidate, the captured artwork's Pattern is previewed.
-///
-/// # Errors
-/// Returns the catalog application or neutral-preview validation error without publishing edits.
-fn wizard_candidate_preview_session(
-    initial_document: &Document,
-    target: InspectorTarget,
-    catalog: &LayeredPresetCatalog,
-    candidate: Option<&str>,
-) -> Result<DocumentSession, String> {
-    let document = wizard_candidate_document(initial_document, target, catalog, candidate)?;
-    wizard_preview_session(&document, target)
-}
-
-/// Applies one gallery candidate to a disposable document before neutral preview projection.
-///
-/// The captured artwork remains authoritative; no candidate or preview state is published to the
-/// wizard history or main workspace.
-///
-/// # Errors
-/// Returns catalog or document construction diagnostics without changing the captured document.
-fn wizard_candidate_document(
-    initial_document: &Document,
-    target: InspectorTarget,
-    catalog: &LayeredPresetCatalog,
-    candidate: Option<&str>,
-) -> Result<Document, String> {
-    let mut preview = DocumentHistory::new(
-        DocumentSession::new(initial_document.clone()).map_err(|error| error.to_string())?,
-    );
-    if let Some(id) = candidate {
-        apply_catalog_pattern_candidate(&mut preview, catalog, target, id)?;
-    }
-    Ok(preview.document().clone())
-}
-
-/// Applies one catalog recipe while reusing only a companion bound to a concrete receiving channel.
-///
-/// CoverCanvas recipes can materialize different finite geometry for the captured document. The
-/// catalog remains strict for ordinary callers; this disposable app path probes materialization
-/// without a companion, then uses domain structural compatibility to attach the measurement while
-/// preserving its measured-angle provenance. Incompatible companions stay absent for preparation.
-///
-/// # Errors
-/// Returns catalog lookup, target reconstruction, command, validation, or history errors without
-/// partially changing the caller's history.
-fn apply_catalog_pattern_candidate(
-    history: &mut DocumentHistory,
-    catalog: &LayeredPresetCatalog,
-    target: InspectorTarget,
-    id: &str,
-) -> Result<(), String> {
-    let entry = catalog
-        .find(id)
-        .ok_or_else(|| format!("preset ID `{id}` is not present in this catalog"))?;
-    let recipe = entry.preset.recipe.clone();
-    let command = match target {
-        InspectorTarget::DocumentAll => {
-            let base = history.document().pattern_settings().clone();
-            let base_definition = history
-                .document()
-                .pattern_definition_bundles()
-                .iter()
-                .find(|bundle| bundle.id == base.definition_id)
-                .map(|bundle| bundle.definition.clone())
-                .ok_or_else(|| {
-                    "document base definition is not present in this document".to_owned()
-                })?;
-            DocumentCommand::ReplaceDocumentPatternDefinitionRecipe {
-                base,
-                base_definition,
-                recipe,
-            }
-        }
-        InspectorTarget::Channel(channel_id) => {
-            let base = history.document().pattern_settings().clone();
-            let base_definition = history
-                .document()
-                .pattern_definition_for(channel_id)
-                .cloned()
-                .ok_or_else(|| "channel is not present in this document".to_owned())?;
-            DocumentCommand::ReplaceChannelPatternDefinitionOverrideRecipe {
-                base,
-                channel_id,
-                base_definition,
-                recipe,
-            }
-        }
-    };
-
-    let mut probe = DocumentHistory::new_draft(history);
-    probe.apply(&command).map_err(|error| error.to_string())?;
-    let receivers = match target {
-        InspectorTarget::DocumentAll => authoritative_channel_ids(probe.document()),
-        InspectorTarget::Channel(channel_id) => vec![channel_id],
-    };
-    let compatible_companion = entry.preset.saved_calibration.as_ref().filter(|artifact| {
-        receivers.iter().copied().any(|channel_id| {
-            CalibrationBinding::for_channel(probe.document(), channel_id)
-                .is_ok_and(|binding| artifact.binding().is_compatible_with(&binding))
-        })
-    });
-    history
-        .apply_pattern_with_saved_calibration(&command, compatible_companion)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
-/// Builds the neutral one-channel preview projection without mutating a wizard or main draft.
-///
-/// The captured selected channel is retained when present; document-wide editing deterministically
-/// uses the first authoritative channel. Every other channel is hidden in a disposable clone and
-/// the visible channel receives solid black plus a bounded, relative density projection through
-/// typed document commands.
-///
-/// # Errors
-///
-/// Returns a validation or history diagnostic when the cloned document cannot apply its preview
-/// projection. Neither the wizard draft nor main workspace is changed.
-fn wizard_preview_session(
-    document: &Document,
-    target: InspectorTarget,
-) -> Result<DocumentSession, String> {
-    let projection = wizard_preview_document(document, target)?;
-    DocumentSession::new(projection).map_err(|error| error.to_string())
-}
-
-/// Rebuilds one validated document on the fixed editor-local preview canvas.
-///
-/// Channel topology, deltas, mappings, and presentation values are cloned exactly. The disposable
-/// canvas retains the original aspect ratio, and workspace-local Guide resources receive the same
-/// uniform scale, as do absolute scatter and parametric distances. If one open path is also a tile-local Motif, the projection privately duplicates
-/// and retargets only its Guide uses so the two coordinate spaces remain faithful without changing
-/// the wizard draft's alias graph.
-///
-/// # Errors
-///
-/// Returns a finite-positive canvas or complete-document validation diagnostic without changing
-/// the input document, wizard draft, main history, persistence, or export authority.
-fn wizard_preview_canvas_document(
-    document: &Document,
-    longest_edge: f64,
-) -> Result<Document, String> {
-    let longest = document.canvas().width.max(document.canvas().height);
-    if !longest.is_finite() || longest <= 0.0 || !longest_edge.is_finite() || longest_edge <= 0.0 {
-        return Err("The pattern preview canvas must have a valid positive size.".to_owned());
-    }
-    let scale = longest_edge / longest;
-    let canvas = CanvasSpec {
-        width: document.canvas().width * scale,
-        height: document.canvas().height * scale,
-    };
-    let mut bundles = document.pattern_definition_bundles().to_vec();
-    for bundle in &mut bundles {
-        for mechanism in &mut bundle.definition.mechanisms {
-            scale_wizard_preview_family_lengths(mechanism, scale);
-        }
-        for output in &mut bundle.definition.output_layers {
-            if let PatternOutputRealization::ConnectionPaths { program, .. } =
-                &mut output.realization
-            {
-                let adjacency = match program {
-                    toniator_domain::ConnectionProgram::NearestLinks { adjacency }
-                    | toniator_domain::ConnectionProgram::RandomLinks { adjacency, .. }
-                    | toniator_domain::ConnectionProgram::GridSpanningTree { adjacency, .. } => {
-                        adjacency
-                    }
-                };
-                adjacency.maximum_distance *= scale;
-            }
-        }
-    }
-    let settings = document.pattern_settings().clone();
-    let mut guide_structure_ids = BTreeSet::new();
-    let mut output_structure_ids = BTreeSet::new();
-    for bundle in &bundles {
-        for mechanism in &bundle.definition.mechanisms {
-            if let PatternMechanism::GuideDimensions { dimensions, .. } = mechanism {
-                for dimension in dimensions {
-                    if let toniator_domain::GuidePrototype::AuthoredOpenPath { structure_id } =
-                        &dimension.prototype
-                    {
-                        guide_structure_ids.insert(*structure_id);
-                    }
-                }
-            }
-        }
-        for output in &bundle.definition.output_layers {
-            match &output.realization {
-                PatternOutputRealization::MarkPrototype {
-                    prototype: MarkPrototype::AuthoredClosedShape { structure_id },
-                    ..
-                }
-                | PatternOutputRealization::CurveMotifPaths { structure_id, .. } => {
-                    output_structure_ids.insert(*structure_id);
-                }
-                _ => {}
-            }
-        }
-    }
-    let mixed_structure_ids = guide_structure_ids
-        .intersection(&output_structure_ids)
-        .copied()
-        .collect::<BTreeSet<_>>();
-    let mut structures = document
-        .authored_structures()
-        .iter()
-        .map(|structure| {
-            if guide_structure_ids.contains(&structure.id())
-                && !mixed_structure_ids.contains(&structure.id())
-            {
-                scale_wizard_preview_guide_structure(structure, structure.id(), scale)
-            } else {
-                Ok(structure.clone())
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if scale.to_bits() != 1.0_f64.to_bits() {
-        let mut next_id = document
-            .authored_structures()
-            .iter()
-            .map(|structure| structure.id().0)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| "Pattern preview resource IDs are exhausted.".to_owned())?;
-        let mut retargets = BTreeMap::new();
-        for source_id in mixed_structure_ids {
-            let source = document.authored_structure(source_id).ok_or_else(|| {
-                "The pattern preview references a missing shared guide resource.".to_owned()
-            })?;
-            let target_id = AuthoredStructureId(next_id);
-            next_id = next_id
-                .checked_add(1)
-                .ok_or_else(|| "Pattern preview resource IDs are exhausted.".to_owned())?;
-            structures.push(scale_wizard_preview_guide_structure(
-                source, target_id, scale,
-            )?);
-            retargets.insert(source_id, target_id);
-        }
-        retarget_wizard_preview_guide_structures(&mut bundles, &retargets);
-    }
-    if let (Some(model), Some(topology)) = (document.channel_model(), document.channel_topology()) {
-        Document::with_source_topology_and_authored_structures(
-            document.id(),
-            canvas,
-            document.source().clone(),
-            bundles,
-            settings,
-            model,
-            topology.clone(),
-            structures,
-        )
-        .map_err(|error| error.to_string())
-    } else if let Some(channels) = document.channels() {
-        Document::with_source_and_authored_structures(
-            document.id(),
-            canvas,
-            document.source().clone(),
-            bundles,
-            settings,
-            channels.to_vec(),
-            structures,
-        )
-        .map_err(|error| error.to_string())
-    } else {
-        Err("The pattern preview has no available color channel.".to_owned())
-    }
-}
-
-/// Scales absolute family lengths to the disposable preview canvas; dimensionless settings remain authored.
-/// This projection changes neither the source document nor feature-size density authority.
-/// Current domain recipes require nominal spacing for Raw, Clustered and Stratified; Even alone
-/// retains `None` and scales its own minimum distance. The caller supplies a validated positive
-/// canvas ratio and validates the complete disposable document after this in-place projection.
-fn scale_wizard_preview_family_lengths(mechanism: &mut PatternMechanism, scale: f64) {
-    use toniator_domain::{RandomSiteCharacter, SiteExclusionPolicy};
-    match mechanism {
-        PatternMechanism::ParametricCurveSource {
-            curve, repetition, ..
-        } => {
-            let toniator_domain::ParametricCurve::Spiral(spiral) = curve;
-            spiral.radial_spacing *= scale;
-            if let toniator_domain::GuideRepetition::NormalOffset { spacing, .. } = repetition {
-                *spacing *= scale;
-            }
-        }
-        PatternMechanism::AlongParametricCurveSites { interval, .. } => *interval *= scale,
-        PatternMechanism::RandomSiteProcess {
-            character,
-            nominal_spacing,
-            ..
-        } => {
-            // Current domain recipes require a nominal length except Even, whose sole length
-            // is its minimum center distance. Preserve that absence without inventing a default.
-            if let Some(spacing) = nominal_spacing {
-                *spacing *= scale;
-            }
-            match character {
-                RandomSiteCharacter::Even {
-                    minimum_center_distance,
-                } => *minimum_center_distance *= scale,
-                RandomSiteCharacter::Clustered { cluster_spread, .. } => *cluster_spread *= scale,
-                RandomSiteCharacter::Dispersion { .. }
-                | RandomSiteCharacter::RawUniform
-                | RandomSiteCharacter::Stratified { .. } => {}
-            }
-        }
-        PatternMechanism::SiteExclusion { policy, .. } => match policy {
-            SiteExclusionPolicy::MinimumCenterDistance { minimum } => *minimum *= scale,
-            SiteExclusionPolicy::VisibleMarkMargin { margin } => *margin *= scale,
-            SiteExclusionPolicy::None => {}
-        },
-        _ => {}
-    }
-}
-
-/// Retargets only Guide consumers to disposable scaled resource copies.
-///
-/// Output consumers deliberately retain the original ID and tile-local payload. The mapping is
-/// preview-local and never reaches the wizard draft, history, persistence, or export authority.
-fn retarget_wizard_preview_guide_structures(
-    bundles: &mut [toniator_domain::PatternDefinitionBundle],
-    retargets: &BTreeMap<AuthoredStructureId, AuthoredStructureId>,
-) {
-    for bundle in bundles {
-        for mechanism in &mut bundle.definition.mechanisms {
-            let PatternMechanism::GuideDimensions { dimensions, .. } = mechanism else {
-                continue;
-            };
-            for dimension in dimensions {
-                let toniator_domain::GuidePrototype::AuthoredOpenPath { structure_id } =
-                    &mut dimension.prototype
-                else {
-                    continue;
-                };
-                if let Some(target_id) = retargets.get(structure_id) {
-                    *structure_id = *target_id;
-                }
-            }
-        }
-    }
-}
-
-/// Uniformly scales one workspace-local guide resource for the disposable preview canvas.
-///
-/// Guide prototypes use centered document-distance coordinates, unlike tile-local motifs and
-/// normalized mark shapes. Scaling only resources with an authoritative Guide use preserves the
-/// recipe's workspace-relative curve while leaving the wizard draft and reusable output geometry
-/// untouched.
-///
-/// # Errors
-///
-/// Returns an authored-structure validation diagnostic if scaling produces invalid geometry.
-fn scale_wizard_preview_guide_structure(
-    structure: &AuthoredStructure,
-    target_id: AuthoredStructureId,
-    scale: f64,
-) -> Result<AuthoredStructure, String> {
-    let point = |point: AuthoredPoint2| AuthoredPoint2 {
-        x: point.x * scale,
-        y: point.y * scale,
-    };
-    let segments = structure
-        .segments()
-        .iter()
-        .map(|segment| match segment {
-            AuthoredCurveSegment::Line { start, end } => AuthoredCurveSegment::Line {
-                start: point(*start),
-                end: point(*end),
-            },
-            AuthoredCurveSegment::CubicBezier {
-                start,
-                control_1,
-                control_2,
-                end,
-            } => AuthoredCurveSegment::CubicBezier {
-                start: point(*start),
-                control_1: point(*control_1),
-                control_2: point(*control_2),
-                end: point(*end),
-            },
-        })
-        .collect();
-    AuthoredStructure::new(target_id, structure.kind(), segments).map_err(|error| error.to_string())
-}
-
-/// Creates the disposable neutral document used by every Pattern Wizard page.
-///
-/// # Errors
-///
-/// Returns a cloned-document validation or command diagnostic without changing the input document
-/// or either history. The projection keeps one channel visible. RGB/CMYK use solid black, while
-/// SourceColorAlpha retains its required sampled-source paint. A capability-derived neutral preview
-/// scale applies to every channel, including hidden channels evaluated by the shared engine. Density
-/// follows Feature size without clamping. Only the disposable clone resets ALL and named channel
-/// response ranges to 0–1 and region sampling to area average; structural stroke alignment and
-/// region resizing remain unchanged, while compatible initialized End values are retained. The
-/// source document remains untouched.
-///
-/// Bounded canvas and raster extents, plus evaluation cancellation, bound
-/// presentation work; the canonical evaluator reports any actual construction
-/// limit.
-///
-/// The disposable clone resets ALL and named response values to domain defaults: Variable ranges
-/// are 0–1, region sampling is Area average, density mode is Contextual, and uniform size scale is
-/// `1`. Artwork weighting and strict non-overlap remain structural inputs; the source document and
-/// its initialized End values remain untouched.
-/// The disposable visible solid-paint channel reads neutral luminance for fill and independent
-/// weighting; SourceColorAlpha keeps its required sampled-source mapping and paint. Actual channel
-/// roles, artwork mappings and saved authority outside this projection remain unchanged.
-fn wizard_preview_document(
-    document: &Document,
-    target: InspectorTarget,
-) -> Result<Document, String> {
-    let channel_ids = authoritative_channel_ids(document);
-    let visible = match target {
-        InspectorTarget::Channel(channel_id) if channel_ids.contains(&channel_id) => channel_id,
-        InspectorTarget::Channel(_) | InspectorTarget::DocumentAll => *channel_ids
-            .first()
-            .ok_or_else(|| "The pattern preview has no color channel to render.".to_owned())?,
-    };
-    let capabilities = document
-        .pattern_capabilities(match target {
-            InspectorTarget::DocumentAll => PatternCapabilityScope::DocumentBase,
-            InspectorTarget::Channel(channel_id) => PatternCapabilityScope::Channel(channel_id),
-        })
-        .map_err(|error| error.to_string())?;
-    let connection_backed = capabilities.outputs.iter().any(|output| {
-        matches!(
-            output.structural,
-            PatternOutputCapabilityProjection::ConnectionPaths(_)
-        )
-    });
-    let preview_longest_edge = if connection_backed {
-        WIZARD_PREVIEW_CANVAS_LONGEST_EDGE
-    } else {
-        f64::from(WIZARD_NEUTRAL_SOURCE_EDGE_PX)
-    };
-    let preview_document = wizard_preview_canvas_document(document, preview_longest_edge)?;
-    let channel_ids = authoritative_channel_ids(&preview_document);
-    let mut projection = DocumentHistory::new(
-        DocumentSession::new(preview_document.clone()).map_err(|error| error.to_string())?,
-    );
-    advanced_defaults::apply(
-        &mut projection,
-        temporal_preview::Endpoint::Start,
-        InspectorTarget::DocumentAll,
-    )
-    .map_err(|error| format!("Could not neutralize the Pattern preview response: {error}"))?;
-    if target == InspectorTarget::DocumentAll {
-        let instance = projection
-            .document()
-            .channel_pattern_instance(visible)
-            .cloned()
-            .ok_or_else(|| {
-                "The pattern preview cannot find the selected channel pattern.".to_owned()
-            })?;
-        if instance.definition_override.is_some() {
-            projection
-                .apply(&DocumentCommand::ResetChannelPatternDefinitionOverride {
-                    base: projection.document().pattern_settings().clone(),
-                    channel_id: visible,
-                })
-                .map_err(|error| error.to_string())?;
-        }
-        let instance = projection
-            .document()
-            .channel_pattern_instance(visible)
-            .cloned()
-            .ok_or_else(|| {
-                "The pattern preview cannot find the selected channel pattern.".to_owned()
-            })?;
-        if instance.layout_delta.rotation_degrees.is_some() {
-            projection
-                .apply(&DocumentCommand::ResetChannelPatternRotationDelta {
-                    base: projection.document().pattern_settings().clone(),
-                    channel_id: visible,
-                })
-                .map_err(|error| error.to_string())?;
-        }
-        if instance.shape_rotation_delta_degrees.is_some() {
-            projection
-                .apply(&DocumentCommand::ResetChannelShapeRotationDelta {
-                    base: projection.document().pattern_settings().clone(),
-                    channel_id: visible,
-                })
-                .map_err(|error| error.to_string())?;
-        }
-        if instance.layout_delta.translation_x != 0.0 {
-            projection
-                .apply(&DocumentCommand::SetTranslationAxis {
-                    channel_id: visible,
-                    edited_axis: TranslationEditedAxis::X,
-                    value: 0.0,
-                })
-                .map_err(|error| error.to_string())?;
-        }
-        if instance.layout_delta.translation_y != 0.0 {
-            projection
-                .apply(&DocumentCommand::SetTranslationAxis {
-                    channel_id: visible,
-                    edited_axis: TranslationEditedAxis::Y,
-                    value: 0.0,
-                })
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    for channel_id in channel_ids {
-        let desired = channel_id == visible;
-        let current = preview_document
-            .modeled_channel(channel_id)
-            .map(|channel| channel.visible)
-            .or_else(|| {
-                preview_document
-                    .channel(channel_id)
-                    .map(|channel| channel.appearance.visible)
-            })
-            .ok_or_else(|| "The pattern preview cannot find the selected channel.".to_owned())?;
-        if current != desired {
-            projection
-                .apply(&DocumentCommand::SetVisibility {
-                    channel_id,
-                    visible: desired,
-                })
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    if projection.document().channel_model() != Some(HalftoneChannelModel::SourceColorAlpha)
-        && projection.document().modeled_channel(visible).is_some()
-    {
-        // A neutral study is one common scalar ramp, not an RGB/CMYK color separation.
-        // These commands affect only the disposable visible channel after identity defaults.
-        projection
-            .apply(&DocumentCommand::SetModeledMappingField {
-                channel_id: visible,
-                edit: toniator_domain::ModeledMappingFieldEdit::Component(
-                    toniator_domain::SourceMappingComponent::Luminance,
-                ),
-            })
-            .map_err(|error| error.to_string())?;
-        projection
-            .apply(&DocumentCommand::SetSourceWeightingField {
-                channel_id: visible,
-                edit: toniator_domain::SourceWeightingFieldEdit::Component(
-                    toniator_domain::SourceMappingComponent::Luminance,
-                ),
-            })
-            .map_err(|error| error.to_string())?;
-    }
-    let black = ColorValue {
-        red: 0.0,
-        green: 0.0,
-        blue: 0.0,
-        alpha: 1.0,
-    };
-    if preview_document.channel_model() == Some(HalftoneChannelModel::SourceColorAlpha) {
-        // SourceColorAlpha evaluation requires its authoritative sampled-source paint.
-    } else if preview_document.modeled_channel(visible).is_some() {
-        if preview_document
-            .modeled_channel(visible)
-            .is_some_and(|channel| channel.paint != ChannelPaint::Solid(black.clone()))
-        {
-            projection
-                .apply(&DocumentCommand::SetChannelPaint {
-                    channel_id: visible,
-                    paint: ChannelPaint::Solid(black),
-                })
-                .map_err(|error| error.to_string())?;
-        }
-    } else {
-        for (component, value) in [
-            (ColorComponent::Red, 0.0),
-            (ColorComponent::Green, 0.0),
-            (ColorComponent::Blue, 0.0),
-            (ColorComponent::Alpha, 1.0),
-        ] {
-            projection
-                .apply(&DocumentCommand::SetColorComponent {
-                    channel_id: visible,
-                    component,
-                    value,
-                })
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    let effective_density = document
-        .effective_channel_pattern(visible)
-        .map_err(|error| error.to_string())?
-        .density;
-    let baseline = DensityMetric2D::default_for_canvas(document.canvas())
-        .map_err(|error| error.to_string())?
-        .density;
-    let preview_base = if connection_backed {
-        WIZARD_CONNECTION_PREVIEW_BASE_DENSITY
-    } else {
-        WIZARD_PREVIEW_BASE_DENSITY
-    };
-    let preview_density = preview_base * effective_density.density / baseline;
-    for channel_id in authoritative_channel_ids(projection.document()) {
-        let density_command = projection
-            .session()
-            .snapshot()
-            .set_channel_density_for_effective(
-                channel_id,
-                DensityMetric2D {
-                    density: preview_density,
-                    aspect: effective_density.aspect,
-                },
-            )
-            .map_err(|error| error.to_string())?;
-        projection
-            .apply(&density_command)
-            .map_err(|error| error.to_string())?;
-    }
-    let project_timing = document.project_timing().clone();
-    let projected = projection
-        .session()
-        .snapshot()
-        .clone()
-        .with_temporal_authority(project_timing.clone(), Vec::new())
-        .map_err(|error| error.to_string())?;
-    match projected
-        .clone()
-        .with_temporal_authority(project_timing, document.temporal_end_overrides().to_vec())
-    {
-        Ok(with_end) => Ok(with_end),
-        // A selected-copy pattern reset can remove End descriptors that no longer apply. The
-        // source still owns those values; the disposable projection keeps timing but drops stale
-        // preview-only references rather than rejecting the sample.
-        Err(_) => Ok(projected),
-    }
-}
-
-/// Chooses truthful preview guidance from the selected structural Pattern.
-///
-/// ALL uses its document-base definition; a named channel uses its effective definition. Guidance
-/// does not inspect or modify response values, which the disposable preview neutralizes.
-fn wizard_weighted_mark_preview_guidance(
-    document: &Document,
-    target: InspectorTarget,
-) -> Option<&'static str> {
-    let definition_id = match target {
-        InspectorTarget::DocumentAll => document.pattern_settings().definition_id,
-        InspectorTarget::Channel(channel_id) => {
-            document
-                .effective_channel_pattern(channel_id)
-                .ok()?
-                .definition_id
-        }
-    };
-    let bundle = document
-        .pattern_definition_bundles()
-        .iter()
-        .find(|bundle| bundle.definition.id == definition_id)?;
-    let weighted_marks =
-        toniator_domain::definition_uses_artwork_weighted_density(&bundle.definition)
-            && bundle
-                .output_settings
-                .iter()
-                .any(|output| matches!(&output.response, PatternGeometryResponse::Marks(_)));
-    if !weighted_marks {
-        return None;
-    }
-    let strict_margin = bundle.definition.mechanisms.iter().any(|mechanism| {
-        matches!(
-            mechanism,
-            PatternMechanism::SiteExclusion {
-                policy: toniator_domain::SiteExclusionPolicy::VisibleMarkMargin { .. },
-                ..
-            }
-        )
-    });
-    Some(if strict_margin {
-        WIZARD_STRICT_MARK_MARGIN_PREVIEW_DESCRIPTION
-    } else {
-        WIZARD_WEIGHTED_MARKS_PREVIEW_DESCRIPTION
-    })
-}
-
-/// Bridges scheduler progress through the captured wizard epoch without installing texture state.
-fn handle_wizard_preview_progress(
-    state: &Rc<RefCell<AppState>>,
-    epoch: u64,
-    progress: toniator_engine::EvaluationProgress,
-) {
-    let app_state = state.borrow();
-    let Some(surface) = app_state.pattern_wizard.as_ref().filter(|surface| {
-        accepts_private_preview_terminal(
-            surface.epoch,
-            surface.preview_submission,
-            epoch,
-            progress.ticket().value(),
-        )
-    }) else {
-        return;
-    };
-    if surface.route.get(surface.route_index) == Some(&WizardRoutePage::Review) {
-        return;
-    }
-    surface.preview_status.set_label(&format!(
-        "Updating pattern preview: {} · {:.1}%",
-        preview_progress_stage_label(progress.stage()).trim_end_matches('…'),
-        progress.fraction().clamp(0.0, 1.0) * 100.0
-    ));
-}
-
-/// Installs only the newest wizard texture and retains the prior success on failure or staleness.
-/// Successful completion clears idle status; pending and failure diagnostics remain visible.
-fn handle_wizard_preview_completion(
-    state: &Rc<RefCell<AppState>>,
-    epoch: u64,
-    completion: toniator_engine::EvaluationCompletion,
-) {
-    let mut app_state = state.borrow_mut();
-    let fault_hook = app_state.preview_failure_hook.clone();
-    let Some(surface) = app_state.pattern_wizard.as_mut() else {
-        return;
-    };
-    if !accepts_private_preview_terminal(
-        surface.epoch,
-        surface.preview_submission,
-        epoch,
-        completion.ticket().value(),
-    ) {
-        return;
-    }
-    surface.preview_submission = None;
-    let preview_session = surface.preview_session.take();
-    surface.spinner.stop();
-    surface.spinner.set_visible(false);
-    let Some(preview_session) = preview_session else {
-        return;
-    };
-    match surface
-        .scheduler
-        .accept_completion(&completion, &preview_session)
-    {
-        Ok(true) => match completion.result().map_or_else(
-            || {
-                Err(completion.error().map_or_else(
-                    || {
-                        PreviewDiagnostic::new(
-                            PreviewOrigin::Evaluation,
-                            "preview.evaluation.empty",
-                            "Evaluation did not produce a result",
-                        )
-                    },
-                    PreviewDiagnostic::evaluation,
-                ))
-            },
-            |result| {
-                private_preview_texture(&fault_hook,"wizard",&surface.picture,result.raster())
-            },
-        ) {
-            Ok(texture) => {
-                surface.preview_details.clear();
-                update_wizard_preview_backdrop(&surface.picture, preview_session.document());
-                surface.picture.set_paintable(Some(&texture));
-                if let Some(result) = completion.result() {
-                    let document = preview_session.document();
-                    let channel = match surface.target {
-                        InspectorTarget::Channel(channel) => Some(channel),
-                        InspectorTarget::DocumentAll => {
-                            authoritative_channel_ids(document).first().copied()
-                        }
-                    };
-                    if let Some(channel) = channel {
-                        surface
-                            .guide_overlay
-                            .install(result, channel, document.canvas().clone());
-                    }
-                }
-                surface.preview_status.set_label("");
-            }
-            Err(diagnostic) => {
-                record_wizard_failure(surface, preview_session.document(), diagnostic)
-            }
-        },
-        Ok(false) => {}
-        Err(error) => record_wizard_failure(
-            surface,
-            preview_session.document(),
-            PreviewDiagnostic::scheduler(error),
-        ),
-    }
-}
-
 /// Applies one selected gallery Pattern directly or publishes a customized wizard draft.
 ///
 /// Gallery publication uses the selected catalog identity and target captured by the modal; custom
@@ -19107,6 +17871,7 @@ fn open_advanced_settings(state: &Rc<RefCell<AppState>>) {
         recalibrate,
         apply: apply.clone(),
         calibration_task: None,
+        calibration_notice_revision: None,
         scheduler,
         preview_submission: None,
         preview_bridge_stop,
@@ -19624,9 +18389,11 @@ fn start_advanced_preparation(
                     cancelled: Arc::clone(&cancelled),
                     publication,
                 });
+                surface.calibration_notice_revision = Some(candidate_revision);
                 surface.fields.set_sensitive(false);
                 surface.recalibrate.set_sensitive(false);
                 surface.apply.set_sensitive(false);
+                surface.status.set_tooltip_text(None);
                 surface
                     .status
                     .set_label(if publication == AdvancedCalibrationPublication::Apply {
@@ -19739,7 +18506,7 @@ fn submit_advanced_preview(state: &Rc<RefCell<AppState>>, epoch: u64) {
         return;
     }
     let AdvancedPreviewSource::Ready { source, .. } = &surface.preview_source else {
-        surface.status.set_label("Preparing source frame…");
+        surface.set_preview_status("Preparing source frame…");
         return;
     };
     let target = match toniator_engine::PreviewRasterTarget::new(420, 240) {
@@ -19774,7 +18541,7 @@ fn submit_advanced_preview(state: &Rc<RefCell<AppState>>, epoch: u64) {
     match surface.scheduler.submit(request) {
         Ok(ticket) => {
             surface.preview_submission = Some(ticket.value());
-            surface.status.set_label("Updating preview… · 0%");
+            surface.set_preview_status("Updating preview… · 0%");
             surface.picture.set_tooltip_text(Some("Updating preview…"));
         }
         Err(error) => record_advanced_failure(surface, PreviewDiagnostic::scheduler(error)),
@@ -19859,80 +18626,6 @@ fn start_advanced_preview_event_bridge(
         })
 }
 
-/// Bridges one Pattern Wizard scheduler into GTK events until its captured modal epoch closes.
-///
-/// The worker owns no GTK or document authority. Main-context handlers reject stale epoch/ticket
-/// pairs before they can replace the wizard’s retained last-successful texture.
-///
-/// # Errors
-/// Returns a typed operating-system spawn failure without leaving an unobserved receiver.
-fn start_wizard_preview_event_bridge(
-    scheduler: Arc<EvaluationScheduler>,
-    sender: async_channel::Sender<AppEvent>,
-    stop: Arc<AtomicBool>,
-    epoch: u64,
-) -> Result<thread::JoinHandle<()>, PreviewDiagnostic> {
-    thread::Builder::new()
-        .name("toniator-wizard-preview-bridge".into())
-        .spawn(move || {
-            'bridge: while !stop.load(Ordering::Acquire) {
-                loop {
-                    match scheduler.try_receive_latest_progress() {
-                        Ok(Some(progress)) => {
-                            if sender
-                                .send_blocking(AppEvent::WizardPreviewProgress { epoch, progress })
-                                .is_err()
-                            {
-                                break 'bridge;
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(error) => {
-                            if !stop.load(Ordering::Acquire) {
-                                let _ =
-                                    sender.send_blocking(AppEvent::PrivatePreviewWorkerFailed {
-                                        surface: app_events::PrivateSurface::Wizard,
-                                        epoch,
-                                        scheduler: scheduler.clone(),
-                                        diagnostic: PreviewDiagnostic::scheduler(error),
-                                    });
-                            }
-                            break 'bridge;
-                        }
-                    }
-                }
-                match scheduler.try_receive_latest() {
-                    Ok(Some(completion)) => {
-                        if sender
-                            .send_blocking(AppEvent::WizardPreview { epoch, completion })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Ok(None) => thread::park_timeout(Duration::from_millis(4)),
-                    Err(error) => {
-                        if !stop.load(Ordering::Acquire) {
-                            let _ = sender.send_blocking(AppEvent::PrivatePreviewWorkerFailed {
-                                surface: app_events::PrivateSurface::Wizard,
-                                epoch,
-                                scheduler: scheduler.clone(),
-                                diagnostic: PreviewDiagnostic::scheduler(error),
-                            });
-                        }
-                        break;
-                    }
-                }
-            }
-        })
-        .map_err(|error| {
-            PreviewDiagnostic::new(
-                PreviewOrigin::Scheduler,
-                "preview.bridge.spawn",
-                &error.to_string(),
-            )
-        })
-}
 
 /// Opens a deliberate shared-replacement disclosure that never combines with copy-on-edit.
 /// Opens an explicit shared-pattern choice before any linked channel is prepared.
@@ -24163,6 +22856,7 @@ fn append_descriptor_control(
     let endpoint = state.borrow().endpoint;
     let audience = state.borrow().inspector_runtime.target;
     let presented_f64 = presented_inspector_f64(state, &current);
+    let presented_text = presented_inspector_text(state, &current);
     let component = gtk::Box::new(gtk::Orientation::Vertical, 4);
     if let Some(group) = group_heading {
         let heading = gtk::Label::new(Some(group));
@@ -24305,7 +22999,7 @@ fn append_descriptor_control(
             let displayed_text = draft_text(
                 state,
                 &inspector_key(&descriptor),
-                &inspector_numeric_text(descriptor.field, displayed_value),
+                presented_text.as_deref().unwrap_or(&inspector_numeric_text(descriptor.field, displayed_value)),
             );
             if descriptor.field == PropertyFieldId::CurveResponseBias && !all_scalar {
                 let description = inspector_field_detail(&descriptor);
@@ -27680,7 +26374,8 @@ fn image_open_filter(name: &str, mime_type: &str, patterns: &[&str]) -> gtk::Fil
 }
 
 /// Opens project Save As only when a document-Preset operation does not own file interaction.
-/// A cancelled chooser preserves workspace state and any captured quit decision.
+/// A cancelled chooser preserves workspace state and any captured quit decision. The complete
+/// asynchronous choice grants the final normalized basename and checks lifecycle/workspace epochs.
 fn choose_save_as(state: &Rc<RefCell<AppState>>, after: Option<LifecycleAction>) {
     if state.borrow().document_presets.busy() {
         return;
@@ -27712,15 +26407,16 @@ fn choose_save_as(state: &Rc<RefCell<AppState>>, after: Option<LifecycleAction>)
     dialog.set_initial_name(Some(&initial_name));
     state.borrow_mut().pending_file_chooser = true;
     sync_ui(&mut state.borrow_mut());
+    let epoch = { let app=state.borrow();(app.generation,app.workspace_generation) };
     let state = Rc::clone(state);
     let window = state.borrow().window.clone();
-    dialog.save(Some(&window), None::<&gio::Cancellable>, move |result| {
+    glib::MainContext::default().spawn_local(async move {
+        let result=save_destination::choose(&dialog,window.upcast_ref(),with_toniator_extension).await;
+        if (state.borrow().generation,state.borrow().workspace_generation)!=epoch {return;}
         state.borrow_mut().pending_file_chooser = false;
         sync_ui(&mut state.borrow_mut());
-        if let Ok(file) = result
-            && let Some(path) = file.path()
-        {
-            start_save_to(&state, with_toniator_extension(path), after);
+        if let Ok(Some(path)) = result {
+            start_save_to(&state, path, after);
         } else {
             cancel_window_close_after(&mut state.borrow_mut(), after);
         }
@@ -27762,7 +26458,8 @@ fn capture_still_export(
 /// `Workspace::can_save` checks the same source-presentation and nonempty-source
 /// applicability previously rechecked at worker startup. Later same-workspace
 /// edits cannot substitute different art for this initiated export; workspace
-/// replacement rejects chooser and options callbacks.
+/// replacement rejects chooser and options callbacks. Suffix normalization precedes the final
+/// portal grant, and a native adjusted collision receives explicit replacement authorization.
 fn choose_still_export(state: &Rc<RefCell<AppState>>) {
     if state.borrow().document_presets.busy() {
         return;
@@ -27800,7 +26497,8 @@ fn choose_still_export(state: &Rc<RefCell<AppState>>) {
     sync_ui(&mut state.borrow_mut());
     let state = Rc::clone(state);
     let window = state.borrow().window.clone();
-    dialog.save(Some(&window), None::<&gio::Cancellable>, move |result| {
+    glib::MainContext::default().spawn_local(async move {
+        let result=save_destination::choose(&dialog,window.upcast_ref(),with_default_png_extension).await;
         if !capture.workspace_is_current(
             state.borrow().generation,
             state.borrow().workspace_generation,
@@ -27809,8 +26507,7 @@ fn choose_still_export(state: &Rc<RefCell<AppState>>) {
         }
         state.borrow_mut().pending_file_chooser = false;
         sync_ui(&mut state.borrow_mut());
-        let Ok(file) = result else { return };
-        let Some(path) = file.path() else { return };
+        let Ok(Some(path)) = result else { return };
         let format = match export_format_for_path(&path) {
             Ok(format) => format,
             Err(error) => {
@@ -27992,6 +26689,13 @@ fn suggested_export_filename(workspace: &Workspace, format: ExportFormat) -> Str
         ExportFormat::Svg => "svg",
     };
     format!("{stem}.{extension}")
+}
+
+/// Adds the default still-image suffix before a portal grants the selected basename.
+/// Explicit extensions remain unchanged for the existing format/PNG validation paths.
+fn with_default_png_extension(mut path: PathBuf) -> PathBuf {
+    if path.extension().is_none() {path.set_extension("png");}
+    path
 }
 
 fn export_format_for_path(path: &Path) -> Result<ExportFormat, String> {
@@ -30442,7 +29146,8 @@ fn choose_deferred_png_destination(
     dialog.set_initial_name(Some(&initial_name));
     let weak = Rc::downgrade(state);
     let window = state.borrow().window.clone();
-    dialog.save(Some(&window), None::<&gio::Cancellable>, move |result| {
+    glib::MainContext::default().spawn_local(async move {
+        let result=save_destination::choose(&dialog,window.upcast_ref(),with_default_png_extension).await;
         let Some(state) = weak.upgrade() else {
             return;
         };
@@ -30477,11 +29182,8 @@ fn choose_deferred_png_destination(
             return;
         }
         match (result, frozen) {
-            (Ok(file), Some((capture, selection))) => {
-                let destination = file
-                    .path()
-                    .ok_or_else(|| "Choose a local PNG destination.".to_owned())
-                    .and_then(png_destination_path);
+            (Ok(Some(path)), Some((capture, selection))) => {
+                let destination = png_destination_path(path);
                 match destination {
                     Ok(path) => start_png_export(&state, path, capture, selection),
                     Err(error) if selection.prepare_for_print => {
@@ -30494,7 +29196,7 @@ fn choose_deferred_png_destination(
                     Err(error) => show_error(&mut state.borrow_mut(), error),
                 }
             }
-            (Err(error), Some((_, selection))) if !error.matches(gio::IOErrorEnum::Cancelled) => {
+            (Err(error), Some((_, selection))) if !error.matches(gio::IOErrorEnum::Cancelled) && !error.matches(gtk::DialogError::Dismissed) => {
                 if selection.prepare_for_print {
                     eprintln!("print preparation chooser: {error}");
                     set_inspector_status(
@@ -32016,6 +30718,8 @@ fn handle_advanced_calibration(
         let Some(surface) = app.advanced_settings.as_mut() else {
             return;
         };
+        surface.calibration_notice_revision = Some(surface.draft.borrow().revision());
+        surface.status.set_tooltip_text(None);
         surface.fields.set_sensitive(true);
         surface.recalibrate.set_sensitive(true);
         surface.apply.set_sensitive(true);
@@ -32917,7 +31621,8 @@ fn update_preview_picture_backdrop(picture: &gtk::Picture, document: &Document) 
 /// Projects current Advanced Settings progress into its modal status and preview tooltip.
 ///
 /// Stale modal epochs and superseded scheduler tickets are ignored. This handler never mutates
-/// either the private history or main workspace authority.
+/// either the private history or main workspace authority. Calibration notices retain the shared
+/// status label while preview progress may still update its own picture tooltip.
 fn handle_advanced_preview_progress(
     state: &Rc<RefCell<AppState>>,
     epoch: u64,
@@ -32936,7 +31641,7 @@ fn handle_advanced_preview_progress(
     };
     let stage = preview_progress_stage_label(progress.stage());
     let fraction = progress.fraction().clamp(0.0, 1.0);
-    surface.status.set_label(&format!(
+    surface.set_preview_status(&format!(
         "Settings preview: {} · {:.1}%",
         stage.trim_end_matches('…'),
         fraction * 100.0
@@ -32950,7 +31655,8 @@ fn handle_advanced_preview_progress(
 ///
 /// A failed private evaluation preserves the last private texture and remains confined to the
 /// modal. Main preview, main history, and source bytes are never changed by this handler; its
-/// successful result changes only the viewer texture's model-aware alpha presentation.
+/// successful result changes only the viewer texture's model-aware alpha presentation. Passive
+/// completion retains active and completed calibration guidance until a real private edit.
 fn handle_advanced_preview_completion(
     state: &Rc<RefCell<AppState>>,
     epoch: u64,
@@ -32995,7 +31701,7 @@ fn handle_advanced_preview_completion(
                             )
                         }
                     };
-                    surface.status.set_label(&format!(
+                    surface.set_preview_status(&format!(
                         "Preview updated from a quick {width} × {height} source. Apply makes one undoable change."
                     ));
                 }
@@ -37707,7 +36413,7 @@ mod tests {
                 "app.close",
                 "app.exit",
                 "app.help",
-                "app.help"
+                "app.about"
             ]
         );
         let surface = RasterSurface::new(2, 1, vec![1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
@@ -41106,22 +39812,35 @@ mod tests {
         }
     }
 
-    /// Removes non-artist recipe data before complete wizard-setting comparison.
-    ///
-    /// New intentionally begins with a neutral working name, whereas a preset keeps its catalog
-    /// name. Deprecated random work ceilings are not active commands and no longer affect normal
-    /// evaluation. Every geometric, resource, filter, output, and response value is retained.
-    fn stage21b_normalize_non_artist_recipe_data(structure: &mut PatternStructureRecipe) {
+    /// Normalizes presentation names and dormant intent only on copied recipe comparison oracles.
+    /// The branching-tree program is intrinsically loop-free, so its disabled loop preference is
+    /// not an active wizard setting. Production documents retain that preference across program
+    /// switches, as verified by the domain's tree-loop authority regression. Active geometry,
+    /// resources, response and graph-selection settings remain in this comparison.
+    fn stage21b_normalize_current_recipe_comparison(structure: &mut PatternStructureRecipe) {
         match structure {
+            PatternStructureRecipe::ConnectionPaths { definition, selection, program, .. } => {
+                if matches!(program, toniator_domain::ConnectionProgram::GridSpanningTree { .. }) {
+                    selection.cycles = toniator_domain::ConnectionCyclePolicy::Forbid;
+                }
+                stage21b_normalize_current_recipe_comparison(definition);
+            }
+            PatternStructureRecipe::OrderedOutputs { definition, outputs } => {
+                for output in outputs {
+                    if let toniator_domain::PatternOutputRealizationRecipe::ConnectionPaths { selection, program: toniator_domain::ConnectionProgram::GridSpanningTree { .. }, .. } = output {
+                        selection.cycles = toniator_domain::ConnectionCyclePolicy::Forbid;
+                    }
+                }
+                stage21b_normalize_current_recipe_comparison(definition);
+            }
             PatternStructureRecipe::AuthoredResources { definition, .. }
-            | PatternStructureRecipe::ConnectionPaths { definition, .. }
             | PatternStructureRecipe::MazeWalls { definition, .. }
             | PatternStructureRecipe::AuthoredClosedShapeMarks { definition, .. }
             | PatternStructureRecipe::CurveMotifPaths { definition, .. }
             | PatternStructureRecipe::VoronoiRegions { definition }
             | PatternStructureRecipe::GuideFaceRegions { definition, .. }
-            | PatternStructureRecipe::OrderedOutputs { definition, .. } => {
-                stage21b_normalize_non_artist_recipe_data(definition)
+            => {
+                stage21b_normalize_current_recipe_comparison(definition)
             }
             PatternStructureRecipe::StraightGrid(definition) => {
                 definition.name.clear();
@@ -41162,6 +39881,15 @@ mod tests {
     #[test]
     fn stage21b_new_workflow_recreates_every_builtin_recipe() {
         recreate_catalog_recipes_from_new(|_| true);
+    }
+
+    /// Recreates the active Triagrid tree recipe using ordinary New controls and current scope.
+    /// Dormant cycle preferences remain persisted independently from the tree's loop-free output.
+    /// # Panics
+    /// Panics if any active gallery setting is unreachable from New or differs in the final recipe.
+    #[test]
+    fn triagrid_new_workflow_recreates_active_gallery_recipe() {
+        recreate_catalog_recipes_from_new(|id| id == "triagrid-spanning-tree");
     }
 
     /// Reconstructs the three new patterns solely through existing ordinary wizard commands.
@@ -41362,8 +40090,8 @@ mod tests {
                 )
                 .expect("New-built pattern reconstructs after every wizard setting");
             let mut oracle = target_recipe.clone();
-            stage21b_normalize_non_artist_recipe_data(&mut recreated.structure);
-            stage21b_normalize_non_artist_recipe_data(&mut oracle.structure);
+            stage21b_normalize_current_recipe_comparison(&mut recreated.structure);
+            stage21b_normalize_current_recipe_comparison(&mut oracle.structure);
             assert_eq!(
                 recreated, oracle,
                 "{} is completely reproducible from New wizard controls",

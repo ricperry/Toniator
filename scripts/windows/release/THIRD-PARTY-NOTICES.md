@@ -1,6 +1,6 @@
 # Toniator Windows development package
 
-Toniator is GPL-3.0 software. Its original LICENSE is included under `notices/toniator/`.
+Toniator is GPL-3.0-or-later software (GNU GPL version 3 or later). Its original LICENSE is included under `notices/toniator/`.
 No additional restriction on modification, reverse engineering, or replacement of the free libraries is imposed by this package.
 
 The GTK stack is supplied as replaceable DLLs. It includes GTK, GLib/GObject/GIO,

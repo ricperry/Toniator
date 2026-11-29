@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import subprocess
-from build import DIST, WORK
+from build import DIST, VERSION, WORK
 
 record = json.loads((DIST / 'build-info.json').read_text())
 versions = set()
@@ -22,7 +22,7 @@ if versions:
 record['artifacts'] = []
 lines = []
 for suffix in ['AppImage', 'flatpak']:
-    path = DIST / ('Toniator-0.4.7-x86_64.' + suffix)
+    path = DIST / (f'Toniator-{VERSION}-x86_64.' + suffix)
     if not path.exists():
         continue
     digest = hashlib.sha256(path.read_bytes()).hexdigest()

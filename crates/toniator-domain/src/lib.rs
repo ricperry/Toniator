@@ -68,8 +68,11 @@ mod source_weighting_default_tests {
     use super::*;
 
     /// Builds a valid RGB document whose recipe consumes channel-owned source weighting.
+    ///
+    /// # Panics
+    /// Panics if the weighted recipe cannot initialize a valid modeled document.
     fn weighted_document() -> Document {
-        let mut document = Document::new_default_document(
+        let document = Document::new_default_document(
             CanvasSpec {
                 width: 64.0,
                 height: 64.0,
@@ -96,7 +99,7 @@ mod source_weighting_default_tests {
                 additional_margin: 0.0,
             },
         );
-        document.pattern_definition_bundles = vec![PatternDefinitionBundle {
+        let bundle = PatternDefinitionBundle {
             definition,
             output_settings: vec![PatternOutputSettings {
                 output_layer_id: PatternOutputLayerId(25),
@@ -105,10 +108,20 @@ mod source_weighting_default_tests {
                     maximum_fill: 1.0,
                 }),
             }],
-        }];
-        document.pattern_settings.definition_id = PatternDefinitionId(20);
-        document.validate().unwrap();
-        document
+        };
+        Document::with_source_and_topology(
+            document.id,
+            document.canvas.clone(),
+            SourceReference::Unassigned,
+            vec![bundle],
+            DocumentPatternSettings {
+                definition_id: PatternDefinitionId(20),
+                ..document.pattern_settings.clone()
+            },
+            HalftoneChannelModel::Rgb,
+            document.channel_topology().unwrap().clone(),
+        )
+        .expect("valid artwork-weighted RGB document")
     }
 
     /// Proves canonical weighting selects the source component paired with every modeled role.
@@ -165,45 +178,61 @@ mod source_weighting_default_tests {
         );
     }
 
-    /// Proves weighting and fill mappings remain separate consumers with exact invalidation.
+    /// Checks independent weighting and fill mappings for source-free and source-dependent placement.
+    ///
+    /// # Panics
+    /// Panics if editing either consumer changes the other or rebuilds the wrong geometry stage.
     #[test]
     fn weighting_and_fill_commands_are_independent_consumers() {
         let document = weighted_document();
-        let fill_before = document.modeled_channel(ChannelId(3)).unwrap().mapping;
-        let (weighted, weight_result) = document
-            .apply_command(&DocumentCommand::SetSourceWeightingField {
-                channel_id: ChannelId(3),
-                edit: SourceWeightingFieldEdit::Component(SourceMappingComponent::Green),
-            })
+        let variable_mode = document
+            .set_channel_mark_density_mode_for_effective(
+                ChannelId(3),
+                PatternOutputLayerId(25),
+                MarkDensityMode::Variable,
+            )
             .unwrap();
-        assert_eq!(weight_result.invalidation, Some(InvalidationLevel::Family));
-        assert_eq!(
-            weighted.modeled_channel(ChannelId(3)).unwrap().mapping,
-            fill_before
-        );
-        let weighting_before = weighted.channel_weighting(ChannelId(3)).unwrap();
-        let (filled, fill_result) = weighted
-            .apply_command(&DocumentCommand::SetModeledMappingField {
-                channel_id: ChannelId(3),
-                edit: ModeledMappingFieldEdit::Component(SourceMappingComponent::Red),
-            })
-            .unwrap();
-        assert_eq!(
-            fill_result.invalidation,
-            Some(InvalidationLevel::Realization)
-        );
-        assert_eq!(
-            filled.channel_weighting(ChannelId(3)),
-            Some(weighting_before)
-        );
-        assert_eq!(
-            filled
-                .modeled_channel(ChannelId(3))
-                .unwrap()
-                .mapping
-                .component,
-            SourceMappingComponent::Red
-        );
+        let (variable, _) = document.apply_command(&variable_mode).unwrap();
+        for (document, expected_weight_level) in [
+            (document, InvalidationLevel::Realization),
+            (variable, InvalidationLevel::Family),
+        ] {
+            let fill_before = document.modeled_channel(ChannelId(3)).unwrap().mapping;
+            let (weighted, weight_result) = document
+                .apply_command(&DocumentCommand::SetSourceWeightingField {
+                    channel_id: ChannelId(3),
+                    edit: SourceWeightingFieldEdit::Component(SourceMappingComponent::Green),
+                })
+                .unwrap();
+            assert_eq!(weight_result.invalidation, Some(expected_weight_level));
+            assert_eq!(
+                weighted.modeled_channel(ChannelId(3)).unwrap().mapping,
+                fill_before
+            );
+            let weighting_before = weighted.channel_weighting(ChannelId(3)).unwrap();
+            let (filled, fill_result) = weighted
+                .apply_command(&DocumentCommand::SetModeledMappingField {
+                    channel_id: ChannelId(3),
+                    edit: ModeledMappingFieldEdit::Component(SourceMappingComponent::Red),
+                })
+                .unwrap();
+            assert_eq!(
+                fill_result.invalidation,
+                Some(InvalidationLevel::Realization)
+            );
+            assert_eq!(
+                filled.channel_weighting(ChannelId(3)),
+                Some(weighting_before)
+            );
+            assert_eq!(
+                filled
+                    .modeled_channel(ChannelId(3))
+                    .unwrap()
+                    .mapping
+                    .component,
+                SourceMappingComponent::Red
+            );
+        }
     }
 
     /// Proves inactive weighting edits are retained without scheduling family work.
@@ -3609,929 +3638,7 @@ impl PatternDefinitionBundleEdit {
 }
 
 #[cfg(test)]
-mod stage20r_domain_tests {
-    use super::*;
-
-    /// Builds a valid three-output straight-grid bundle with painter order opposite dependency order.
-    fn composite_bundle() -> PatternDefinitionBundle {
-        let mut definition = PatternDefinition::supported_straight_grid(
-            PatternDefinitionId(20),
-            "Stage 20R domain fixture",
-            PatternMechanismId(21),
-            PatternMechanismId(22),
-            PatternOutputLayerId(30),
-            CoveragePolicy {
-                guard_steps: 1,
-                additional_margin: 0.0,
-            },
-        );
-        let connection = PatternOutputLayer::all(
-            PatternOutputLayerId(30),
-            PatternOutputRealization::ConnectionPaths {
-                site_mechanism_id: PatternMechanismId(22),
-                program: ConnectionProgram::NearestLinks {
-                    adjacency: ConnectionAdjacencyIntent {
-                        maximum_degree: 2,
-                        maximum_distance: 12.0,
-                    },
-                },
-                style: PathStrokeStyle::default(),
-            },
-        );
-        let used = PatternOutputLayer::new(
-            PatternOutputLayerId(31),
-            SiteUseFilter::SitesUsedBy {
-                output_layer_id: PatternOutputLayerId(30),
-            },
-            PatternOutputRealization::CircularMarks {
-                site_mechanism_id: PatternMechanismId(22),
-            },
-        );
-        let unused = PatternOutputLayer::new(
-            PatternOutputLayerId(32),
-            SiteUseFilter::SitesUnusedBy {
-                output_layer_id: PatternOutputLayerId(31),
-            },
-            PatternOutputRealization::CircularMarks {
-                site_mechanism_id: PatternMechanismId(22),
-            },
-        );
-        definition.output_layers = vec![unused, connection, used];
-        let output_settings = definition
-            .output_layers
-            .iter()
-            .map(|output| PatternOutputSettings {
-                output_layer_id: output.id,
-                response: match output.realization {
-                    PatternOutputRealization::ConnectionPaths { .. } => {
-                        PatternGeometryResponse::Connected(ConnectedGeometryResponse {
-                            minimum_thickness: 0.0,
-                            maximum_thickness: 1.0,
-                            bias: 0.0,
-                        })
-                    }
-                    _ => PatternGeometryResponse::Marks(MarkGeometryResponse {
-                        minimum_fill: 0.0,
-                        maximum_fill: 1.0,
-                    }),
-                },
-            })
-            .collect();
-        PatternDefinitionBundle {
-            definition,
-            output_settings,
-        }
-    }
-
-    /// Builds a three-channel shared composite with two sparse keyed response deltas on channel one.
-    fn shared_composite_document_with_deltas() -> Document {
-        let mut document = Document::new_default_document(
-            CanvasSpec {
-                width: 64.0,
-                height: 48.0,
-            },
-            SourceReference::Unassigned,
-        )
-        .expect("default document validates");
-        document.pattern_definition_bundles = vec![composite_bundle()];
-        document.pattern_settings.definition_id = PatternDefinitionId(20);
-        let ChannelConfiguration::Topology { topology, .. } = &mut document.channel_configuration
-        else {
-            unreachable!("default document uses modeled topology")
-        };
-        topology.channels[0].pattern_instance.output_response_deltas = vec![
-            PatternOutputResponseDelta {
-                output_layer_id: PatternOutputLayerId(30),
-                delta: ChannelGeometryResponseDelta::Connected(ConnectedGeometryResponseDelta {
-                    minimum_thickness_delta: Some(0.05),
-                    maximum_thickness_delta: None,
-                    bias_delta: None,
-                }),
-            },
-            PatternOutputResponseDelta {
-                output_layer_id: PatternOutputLayerId(31),
-                delta: ChannelGeometryResponseDelta::Marks(MarkGeometryResponseDelta {
-                    minimum_fill_delta: Some(0.1),
-                    maximum_fill_delta: None,
-                }),
-            },
-        ];
-        document.validate().expect("shared composite validates");
-        document
-    }
-
-    /// Proves stable ID tie-breaking derives dependency order without changing painter order.
-    #[test]
-    fn composite_dependency_order_is_id_tiebroken_and_painter_neutral() {
-        let bundle = composite_bundle();
-        bundle
-            .validate()
-            .expect("heterogeneous composite validates");
-        assert_eq!(
-            bundle
-                .definition
-                .output_layers
-                .iter()
-                .map(|output| output.id)
-                .collect::<Vec<_>>(),
-            vec![
-                PatternOutputLayerId(32),
-                PatternOutputLayerId(30),
-                PatternOutputLayerId(31)
-            ]
-        );
-        assert_eq!(
-            pattern_output_evaluation_order(&bundle.definition).expect("DAG resolves"),
-            vec![
-                PatternOutputLayerId(30),
-                PatternOutputLayerId(31),
-                PatternOutputLayerId(32)
-            ]
-        );
-        let effective = bundle
-            .output_settings
-            .iter()
-            .map(|setting| EffectivePatternOutputSettings {
-                output_layer_id: setting.output_layer_id,
-                response: setting.response.clone(),
-            })
-            .collect::<Vec<_>>();
-        let projection = project_validated_pattern_definition(&bundle.definition, &effective)
-            .expect("composite capability projects");
-        assert_eq!(
-            projection
-                .outputs
-                .iter()
-                .map(|output| (output.output_layer_id, output.painter_index))
-                .collect::<Vec<_>>(),
-            vec![
-                (PatternOutputLayerId(32), 0),
-                (PatternOutputLayerId(30), 1),
-                (PatternOutputLayerId(31), 2)
-            ]
-        );
-        assert_eq!(
-            projection.outputs[0].compatible_filter_targets,
-            vec![PatternOutputLayerId(30), PatternOutputLayerId(31)]
-        );
-        assert_eq!(
-            property_field_contract(PropertyFieldId::OutputSiteUseFilterKind).value_kind,
-            PropertyValueKind::EnumChoice
-        );
-        assert_eq!(
-            property_field_contract(PropertyFieldId::OutputSiteUseFilterReference).value_kind,
-            PropertyValueKind::StableIdReference
-        );
-        let filter_command = DocumentCommand::EditSharedPatternDefinitionBundle {
-            definition_id: bundle.definition.id,
-            base_bundle: bundle.clone(),
-            edit: PatternDefinitionBundleEdit::SetSiteUseFilter {
-                output_layer_id: PatternOutputLayerId(32),
-                source_filter: SiteUseFilter::SitesUsedBy {
-                    output_layer_id: PatternOutputLayerId(30),
-                },
-            },
-        };
-        assert_eq!(
-            filter_command.field_classification(),
-            DocumentCommandFieldClassification::DescriptorBacked(vec![
-                PropertyCommandFieldProjection {
-                    field: PropertyFieldId::OutputSiteUseFilterKind,
-                    value: PropertyFieldValue::EnumChoice(PropertyEnumChoice::SiteUseFilter(
-                        SiteUseFilterKind::SitesUsedBy,
-                    )),
-                },
-                PropertyCommandFieldProjection {
-                    field: PropertyFieldId::OutputSiteUseFilterReference,
-                    value: PropertyFieldValue::StableIdReference,
-                },
-            ])
-        );
-    }
-
-    /// Proves missing, self, and cyclic filter references reject with stable dependency paths.
-    #[test]
-    fn composite_filter_references_reject_invalid_dependency_graphs() {
-        let mut missing = composite_bundle().definition;
-        missing.output_layers[0].source_filter = SiteUseFilter::SitesUsedBy {
-            output_layer_id: PatternOutputLayerId(99),
-        };
-        assert_eq!(
-            validate_definition_structure(&missing).unwrap_err().path(),
-            "pattern.output_layers.filter.missing_reference"
-        );
-        let mut self_reference = composite_bundle().definition;
-        self_reference.output_layers[0].source_filter = SiteUseFilter::SitesUsedBy {
-            output_layer_id: PatternOutputLayerId(32),
-        };
-        assert_eq!(
-            validate_definition_structure(&self_reference)
-                .unwrap_err()
-                .path(),
-            "pattern.output_layers.filter.self_reference"
-        );
-        let mut cyclic = composite_bundle().definition;
-        cyclic.output_layers[1].source_filter = SiteUseFilter::SitesUsedBy {
-            output_layer_id: PatternOutputLayerId(32),
-        };
-        assert_eq!(
-            validate_definition_structure(&cyclic).unwrap_err().path(),
-            "pattern.output_layers.dependency.cycle"
-        );
-        let mut non_site_source = composite_bundle().definition;
-        non_site_source.output_layers[0].realization = PatternOutputRealization::GuidePaths {
-            guide_mechanism_id: PatternMechanismId(21),
-            style: PathStrokeStyle::default(),
-        };
-        assert_eq!(
-            validate_definition_structure(&non_site_source)
-                .unwrap_err()
-                .path(),
-            "pattern.output_layers.filter.non_site_source"
-        );
-        let mut non_site_reference = composite_bundle().definition;
-        non_site_reference.output_layers[1].realization = PatternOutputRealization::GuidePaths {
-            guide_mechanism_id: PatternMechanismId(21),
-            style: PathStrokeStyle::default(),
-        };
-        assert_eq!(
-            validate_definition_structure(&non_site_reference)
-                .unwrap_err()
-                .path(),
-            "pattern.output_layers.filter.non_site_reference"
-        );
-        let mut incompatible = composite_bundle().definition;
-        incompatible.output_layers[2].realization = PatternOutputRealization::CircularMarks {
-            site_mechanism_id: PatternMechanismId(999),
-        };
-        assert_eq!(
-            validate_definition_structure(&incompatible)
-                .unwrap_err()
-                .path(),
-            "pattern.output_layers.filter.incompatible_mechanism"
-        );
-    }
-
-    /// Proves reference-choice projections reject stale or wrong-kind descriptors and retain cycles atomically.
-    ///
-    /// # Panics
-    ///
-    /// Panics when compatible site-use identities differ from the current document graph, or a
-    /// rejected cyclic bundle edit changes the history-owned document.
-    #[test]
-    fn reference_choice_projection_is_descriptor_scoped_and_cycle_safe() {
-        let document = shared_composite_document_with_deltas();
-        let selector = document
-            .property_descriptors()
-            .into_iter()
-            .find(|descriptor| {
-                descriptor.field == PropertyFieldId::OutputSiteUseFilterKind
-                    && descriptor.target
-                        == PropertyTarget::OutputLayer(
-                            PatternDefinitionId(20),
-                            PatternOutputLayerId(31),
-                        )
-            })
-            .expect("composite fixture exposes the dependent filter selector");
-        assert_eq!(
-            document
-                .site_use_filter_targets(&selector)
-                .expect("active selector projects compatible outputs"),
-            vec![
-                PropertyReferenceValue::OutputLayer(PatternOutputLayerId(32)),
-                PropertyReferenceValue::OutputLayer(PatternOutputLayerId(30)),
-            ]
-        );
-        let reference = document
-            .property_descriptors()
-            .into_iter()
-            .find(|descriptor| {
-                descriptor.field == PropertyFieldId::OutputSiteUseFilterReference
-                    && descriptor.target == selector.target
-            })
-            .expect("dependent filter exposes its current reference descriptor");
-        assert_eq!(
-            document
-                .property_reference_choices(&reference)
-                .expect("active reference projects the same compatible outputs"),
-            document
-                .site_use_filter_targets(&selector)
-                .expect("selector remains active")
-        );
-        let mut stale = selector.clone();
-        stale.target =
-            PropertyTarget::OutputLayer(PatternDefinitionId(20), PatternOutputLayerId(99));
-        assert_eq!(
-            document.site_use_filter_targets(&stale).unwrap_err().path(),
-            "site_use_filter_targets.selector"
-        );
-        let mut wrong_kind = selector.clone();
-        wrong_kind.field = PropertyFieldId::OutputOrientationDimension;
-        assert_eq!(
-            document
-                .property_reference_choices(&wrong_kind)
-                .unwrap_err()
-                .path(),
-            "property_reference_choices.descriptor"
-        );
-
-        let mut history = DocumentHistory::new(
-            DocumentSession::new(document.clone()).expect("composite session validates"),
-        );
-        let command = DocumentCommand::EditSharedPatternDefinitionBundle {
-            definition_id: PatternDefinitionId(20),
-            base_bundle: composite_bundle(),
-            edit: PatternDefinitionBundleEdit::SetSiteUseFilter {
-                output_layer_id: PatternOutputLayerId(30),
-                source_filter: SiteUseFilter::SitesUsedBy {
-                    output_layer_id: PatternOutputLayerId(32),
-                },
-            },
-        };
-        assert!(history.apply(&command).is_err());
-        assert_eq!(history.document(), &document);
-    }
-
-    /// Proves shared mark and path response edits are typed, stale-safe history entries.
-    ///
-    /// Each response change addresses one exact output, invalidates realization only, and undoes
-    /// independently. A stale bundle or a response whose kind does not match the output rejects
-    /// atomically without disturbing the accepted document.
-    ///
-    /// # Panics
-    ///
-    /// Panics when a valid response edit fails, reports the wrong audience or invalidation, changes
-    /// a neighboring output, collapses two controls into one history entry, or a rejected command
-    /// mutates history-owned document state.
-    #[test]
-    fn mark_and_connected_output_responses_are_independent_stale_safe_history_entries() {
-        let original = shared_composite_document_with_deltas();
-        let mut history = DocumentHistory::new(
-            DocumentSession::new(original.clone()).expect("composite session validates"),
-        );
-        let initial_bundle = composite_bundle();
-        let mark_command = DocumentCommand::EditSharedPatternDefinitionBundle {
-            definition_id: PatternDefinitionId(20),
-            base_bundle: initial_bundle.clone(),
-            edit: PatternDefinitionBundleEdit::OutputSettings(
-                PatternOutputSettingsEdit::SetMarkResponse {
-                    output_layer_id: PatternOutputLayerId(31),
-                    response: MarkGeometryResponse {
-                        minimum_fill: 0.2,
-                        maximum_fill: 1.25,
-                    },
-                },
-            ),
-        };
-        let mark_result = history.apply(&mark_command).expect("mark response applies");
-        assert_eq!(
-            mark_result.affected_channels,
-            vec![ChannelId(1), ChannelId(2), ChannelId(3)]
-        );
-        assert_eq!(
-            mark_result.invalidation,
-            Some(InvalidationLevel::Realization)
-        );
-        let after_mark = history.document().clone();
-        assert!(matches!(
-            after_mark
-                .bundle(PatternDefinitionId(20))
-                .expect("shared bundle remains")
-                .output_settings
-                .iter()
-                .find(|setting| setting.output_layer_id == PatternOutputLayerId(31))
-                .expect("mark setting remains")
-                .response,
-            PatternGeometryResponse::Marks(MarkGeometryResponse {
-                minimum_fill: 0.2,
-                maximum_fill: 1.25
-            })
-        ));
-
-        let stale_connected = DocumentCommand::EditSharedPatternDefinitionBundle {
-            definition_id: PatternDefinitionId(20),
-            base_bundle: initial_bundle,
-            edit: PatternDefinitionBundleEdit::OutputSettings(
-                PatternOutputSettingsEdit::SetConnectedResponse {
-                    output_layer_id: PatternOutputLayerId(30),
-                    response: ConnectedGeometryResponse {
-                        minimum_thickness: 0.1,
-                        maximum_thickness: 0.8,
-                        bias: 0.0,
-                    },
-                },
-            ),
-        };
-        assert!(history.apply(&stale_connected).is_err());
-        assert_eq!(history.document(), &after_mark);
-
-        let current_bundle = after_mark
-            .bundle(PatternDefinitionId(20))
-            .expect("accepted mark bundle remains")
-            .clone();
-        let connected_command = DocumentCommand::EditSharedPatternDefinitionBundle {
-            definition_id: PatternDefinitionId(20),
-            base_bundle: current_bundle.clone(),
-            edit: PatternDefinitionBundleEdit::OutputSettings(
-                PatternOutputSettingsEdit::SetConnectedResponse {
-                    output_layer_id: PatternOutputLayerId(30),
-                    response: ConnectedGeometryResponse {
-                        minimum_thickness: 0.1,
-                        maximum_thickness: 0.8,
-                        bias: 0.0,
-                    },
-                },
-            ),
-        };
-        let connected_result = history
-            .apply(&connected_command)
-            .expect("connected response applies");
-        assert_eq!(
-            connected_result.invalidation,
-            Some(InvalidationLevel::Realization)
-        );
-        let after_connected = history.document().clone();
-        assert!(matches!(
-            after_connected
-                .bundle(PatternDefinitionId(20))
-                .expect("shared bundle remains")
-                .output_settings
-                .iter()
-                .find(|setting| setting.output_layer_id == PatternOutputLayerId(30))
-                .expect("connected setting remains")
-                .response,
-            PatternGeometryResponse::Connected(ConnectedGeometryResponse {
-                minimum_thickness: 0.1,
-                maximum_thickness: 0.8,
-                bias: 0.0,
-            })
-        ));
-
-        let wrong_kind = DocumentCommand::EditSharedPatternDefinitionBundle {
-            definition_id: PatternDefinitionId(20),
-            base_bundle: after_connected
-                .bundle(PatternDefinitionId(20))
-                .expect("accepted connected bundle remains")
-                .clone(),
-            edit: PatternDefinitionBundleEdit::OutputSettings(
-                PatternOutputSettingsEdit::SetMarkResponse {
-                    output_layer_id: PatternOutputLayerId(30),
-                    response: MarkGeometryResponse {
-                        minimum_fill: 0.0,
-                        maximum_fill: 0.5,
-                    },
-                },
-            ),
-        };
-        assert!(history.apply(&wrong_kind).is_err());
-        assert_eq!(history.document(), &after_connected);
-
-        history
-            .undo()
-            .expect("connected undo executes")
-            .expect("connected edit has one inverse");
-        assert_eq!(history.document(), &after_mark);
-        history
-            .undo()
-            .expect("mark undo executes")
-            .expect("mark edit has one inverse");
-        assert_eq!(history.document(), &original);
-        history
-            .redo()
-            .expect("mark redo executes")
-            .expect("mark edit has one redo entry");
-        assert_eq!(history.document(), &after_mark);
-        history
-            .redo()
-            .expect("connected redo executes")
-            .expect("connected edit has one redo entry");
-        assert_eq!(history.document(), &after_connected);
-    }
-
-    /// Proves painter moves reorder output settings atomically without changing dependency intent.
-    #[test]
-    fn painter_move_keeps_settings_and_filters_in_lockstep() {
-        let mut bundle = composite_bundle();
-        PatternDefinitionBundleEdit::MoveOutputLayer {
-            output_layer_id: PatternOutputLayerId(30),
-            painter_index: 0,
-        }
-        .apply_to_bundle(&mut bundle)
-        .expect("painter move validates");
-        assert_eq!(
-            bundle
-                .definition
-                .output_layers
-                .iter()
-                .map(|output| output.id)
-                .collect::<Vec<_>>(),
-            vec![
-                PatternOutputLayerId(30),
-                PatternOutputLayerId(32),
-                PatternOutputLayerId(31)
-            ]
-        );
-        assert_eq!(
-            bundle
-                .output_settings
-                .iter()
-                .map(|setting| setting.output_layer_id)
-                .collect::<Vec<_>>(),
-            vec![
-                PatternOutputLayerId(30),
-                PatternOutputLayerId(32),
-                PatternOutputLayerId(31)
-            ]
-        );
-        assert_eq!(
-            PatternDefinitionBundleEdit::MoveOutputLayer {
-                output_layer_id: PatternOutputLayerId(30),
-                painter_index: 2,
-            }
-            .invalidation_for(&bundle)
-            .expect("move invalidation resolves"),
-            InvalidationLevel::Presentation
-        );
-        let command = DocumentCommand::EditSharedPatternDefinitionBundle {
-            definition_id: bundle.definition.id,
-            base_bundle: bundle,
-            edit: PatternDefinitionBundleEdit::MoveOutputLayer {
-                output_layer_id: PatternOutputLayerId(30),
-                painter_index: 1,
-            },
-        };
-        assert_eq!(
-            command.field_classification(),
-            DocumentCommandFieldClassification::NonField(NonFieldCommandOperation::MoveOutputLayer)
-        );
-    }
-
-    /// Proves selected copy-on-edit remaps moved outputs, filters, deltas, and exact history.
-    #[test]
-    fn selected_composite_move_clones_and_remaps_complete_bundle_history() {
-        let original = shared_composite_document_with_deltas();
-        let mut history = DocumentHistory::new(
-            DocumentSession::new(original.clone()).expect("composite session validates"),
-        );
-        let command = DocumentCommand::EditSelectedChannelPatternDefinitionBundle {
-            channel_id: ChannelId(1),
-            base_bundle: composite_bundle(),
-            edit: PatternDefinitionBundleEdit::MoveOutputLayer {
-                output_layer_id: PatternOutputLayerId(31),
-                painter_index: 0,
-            },
-        };
-        let result = history.apply(&command).expect("selected move applies");
-        assert_eq!(result.affected_channels, vec![ChannelId(1)]);
-        assert_eq!(result.invalidation, Some(InvalidationLevel::Family));
-        let moved = history.document().clone();
-        let clone_id = moved
-            .pattern_definition_id_for(ChannelId(1))
-            .expect("selected clone is assigned");
-        assert_ne!(clone_id, PatternDefinitionId(20));
-        assert_eq!(
-            moved.pattern_definition_id_for(ChannelId(2)),
-            Some(PatternDefinitionId(20))
-        );
-        let clone = moved.bundle(clone_id).expect("selected clone exists");
-        let clone_ids = clone
-            .definition
-            .output_layers
-            .iter()
-            .map(|output| output.id)
-            .collect::<Vec<_>>();
-        assert_eq!(clone_ids.len(), 3);
-        assert_eq!(
-            clone.definition.output_layers[0].source_filter,
-            SiteUseFilter::SitesUsedBy {
-                output_layer_id: clone_ids[2],
-            }
-        );
-        assert_eq!(
-            clone.definition.output_layers[1].source_filter,
-            SiteUseFilter::SitesUnusedBy {
-                output_layer_id: clone_ids[0],
-            }
-        );
-        let selected_deltas = &moved
-            .channel_pattern_instance(ChannelId(1))
-            .expect("selected channel exists")
-            .output_response_deltas;
-        assert_eq!(
-            selected_deltas
-                .iter()
-                .map(|delta| delta.output_layer_id)
-                .collect::<Vec<_>>(),
-            vec![clone_ids[0], clone_ids[2]]
-        );
-        history
-            .undo()
-            .expect("selected move undo applies")
-            .expect("selected move has inverse");
-        assert_eq!(history.document(), &original);
-        history
-            .redo()
-            .expect("selected move redo applies")
-            .expect("selected move has redo");
-        assert_eq!(history.document(), &moved);
-    }
-
-    /// Proves shared painter moves retain IDs and reorder every linked channel's keyed deltas.
-    #[test]
-    fn shared_composite_move_retains_ids_and_reorders_linked_deltas() {
-        let document = shared_composite_document_with_deltas();
-        document
-            .validate_property_descriptors()
-            .expect("composite filter descriptors are bidirectionally complete");
-        let compatible_filter = document
-            .property_descriptors()
-            .into_iter()
-            .find(|descriptor| {
-                descriptor.field == PropertyFieldId::OutputSiteUseFilterKind
-                    && descriptor.target
-                        == PropertyTarget::OutputLayer(
-                            PatternDefinitionId(20),
-                            PatternOutputLayerId(31),
-                        )
-            })
-            .expect("compatible composite output exposes its filter selector");
-        assert_eq!(compatible_filter.choices, SITE_USE_FILTER_CHOICES);
-        let lone_output_document = Document::new_default_document(
-            CanvasSpec {
-                width: 64.0,
-                height: 48.0,
-            },
-            SourceReference::Unassigned,
-        )
-        .expect("single-output document validates");
-        assert!(
-            lone_output_document
-                .property_descriptors()
-                .into_iter()
-                .filter(|descriptor| {
-                    descriptor.field == PropertyFieldId::OutputSiteUseFilterKind
-                })
-                .all(|descriptor| descriptor.choices == ALL_SITE_USE_FILTER_CHOICES),
-            "single-output definitions must not advertise impossible filter variants"
-        );
-        let filter_values = document
-            .property_values()
-            .into_iter()
-            .filter(|value| {
-                matches!(
-                    value.descriptor.field,
-                    PropertyFieldId::OutputSiteUseFilterKind
-                        | PropertyFieldId::OutputSiteUseFilterReference
-                ) && value.descriptor.target
-                    == PropertyTarget::OutputLayer(
-                        PatternDefinitionId(20),
-                        PatternOutputLayerId(31),
-                    )
-            })
-            .map(|value| (value.descriptor.field, value.value))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            filter_values,
-            vec![
-                (
-                    PropertyFieldId::OutputSiteUseFilterKind,
-                    PropertyCurrentValueKind::EnumChoice(PropertyEnumChoice::SiteUseFilter(
-                        SiteUseFilterKind::SitesUsedBy,
-                    )),
-                ),
-                (
-                    PropertyFieldId::OutputSiteUseFilterReference,
-                    PropertyCurrentValueKind::Reference(PropertyReferenceValue::OutputLayer(
-                        PatternOutputLayerId(30),
-                    )),
-                ),
-            ]
-        );
-        let mut history = DocumentHistory::new(
-            DocumentSession::new(document).expect("composite session validates"),
-        );
-        let command = DocumentCommand::EditSharedPatternDefinitionBundle {
-            definition_id: PatternDefinitionId(20),
-            base_bundle: composite_bundle(),
-            edit: PatternDefinitionBundleEdit::MoveOutputLayer {
-                output_layer_id: PatternOutputLayerId(31),
-                painter_index: 0,
-            },
-        };
-        let result = history.apply(&command).expect("shared move applies");
-        assert_eq!(
-            result.affected_channels,
-            vec![ChannelId(1), ChannelId(2), ChannelId(3)]
-        );
-        assert_eq!(result.invalidation, Some(InvalidationLevel::Presentation));
-        let bundle = history
-            .document()
-            .bundle(PatternDefinitionId(20))
-            .expect("shared bundle remains");
-        assert_eq!(
-            bundle
-                .definition
-                .output_layers
-                .iter()
-                .map(|output| output.id)
-                .collect::<Vec<_>>(),
-            vec![
-                PatternOutputLayerId(31),
-                PatternOutputLayerId(32),
-                PatternOutputLayerId(30),
-            ]
-        );
-        assert_eq!(
-            history
-                .document()
-                .channel_pattern_instance(ChannelId(1))
-                .expect("linked channel exists")
-                .output_response_deltas
-                .iter()
-                .map(|delta| delta.output_layer_id)
-                .collect::<Vec<_>>(),
-            vec![PatternOutputLayerId(31), PatternOutputLayerId(30)]
-        );
-    }
-
-    /// Proves ordered preset outputs remap recipe-local filter indices to fresh document IDs.
-    #[test]
-    fn ordered_recipe_materialization_remaps_filter_indices() {
-        let document = Document::new_default_document(
-            CanvasSpec {
-                width: 64.0,
-                height: 48.0,
-            },
-            SourceReference::Unassigned,
-        )
-        .expect("default document validates");
-        let recipe = PatternDefinitionRecipe {
-            structure: PatternStructureRecipe::OrderedOutputs {
-                definition: Box::new(PatternStructureRecipe::StraightGrid(
-                    PatternDefinitionDraft {
-                        name: "ordered recipe".into(),
-                        coverage: CoveragePolicy {
-                            guard_steps: 1,
-                            additional_margin: 0.0,
-                        },
-                    },
-                )),
-                outputs: vec![
-                    PatternOutputRealizationRecipe::Marks,
-                    PatternOutputRealizationRecipe::ConnectionPaths {
-                        program: ConnectionProgram::NearestLinks {
-                            adjacency: ConnectionAdjacencyIntent {
-                                maximum_degree: 2,
-                                maximum_distance: 12.0,
-                            },
-                        },
-                        style: PathStrokeStyle::default(),
-                    },
-                ],
-            },
-            output_settings: vec![
-                PatternOutputSettingsRecipe {
-                    source_filter: SiteUseFilterRecipe::SitesUnusedBy { output_index: 1 },
-                    response: PatternGeometryResponse::Marks(MarkGeometryResponse {
-                        minimum_fill: 0.0,
-                        maximum_fill: 1.0,
-                    }),
-                },
-                PatternOutputSettingsRecipe {
-                    source_filter: SiteUseFilterRecipe::All,
-                    response: PatternGeometryResponse::Connected(ConnectedGeometryResponse {
-                        minimum_thickness: 0.0,
-                        maximum_thickness: 1.0,
-                        bias: 0.0,
-                    }),
-                },
-            ],
-        };
-        validate_recipe_output_settings(&recipe).expect("recipe-local references validate");
-        validate_pattern_structure_recipe(&recipe.structure).expect("ordered structure validates");
-        let materialized = document
-            .allocate_definition_from_recipe(None, &recipe)
-            .expect("ordered recipe materializes");
-        let ids = materialized
-            .bundle
-            .definition
-            .output_layers
-            .iter()
-            .map(|output| output.id)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            materialized.bundle.definition.output_layers[0].source_filter,
-            SiteUseFilter::SitesUnusedBy {
-                output_layer_id: ids[1]
-            }
-        );
-        assert_eq!(
-            pattern_output_evaluation_order(&materialized.bundle.definition)
-                .expect("materialized DAG validates"),
-            vec![ids[1], ids[0]]
-        );
-        let mut cyclic = recipe.clone();
-        cyclic.output_settings[1].source_filter =
-            SiteUseFilterRecipe::SitesUsedBy { output_index: 0 };
-        assert_eq!(
-            validate_recipe_output_settings(&cyclic).unwrap_err().path(),
-            "preset.recipe.output_settings.source_filter.cycle"
-        );
-        let mut non_site = recipe;
-        let PatternStructureRecipe::OrderedOutputs { outputs, .. } = &mut non_site.structure else {
-            unreachable!("fixture is ordered")
-        };
-        outputs[0] = PatternOutputRealizationRecipe::StructuralPaths {
-            style: PathStrokeStyle::default(),
-        };
-        non_site.output_settings[0].response =
-            PatternGeometryResponse::Connected(ConnectedGeometryResponse {
-                minimum_thickness: 0.0,
-                maximum_thickness: 1.0,
-                bias: 0.0,
-            });
-        assert_eq!(
-            validate_recipe_output_settings(&non_site)
-                .unwrap_err()
-                .path(),
-            "preset.recipe.output_settings.source_filter.non_site_source"
-        );
-    }
-
-    /// Projects generic guide repetition flags from authored mechanisms without inferring them from path output.
-    #[test]
-    fn generic_guide_capabilities_distinguish_single_stack_and_normal_offset() {
-        let projection = |repetition| {
-            let guide_id = PatternMechanismId(401);
-            let dimension_id = GuideDimensionId(402);
-            let output_id = PatternOutputLayerId(403);
-            let mut definition = PatternDefinition::generalized_guides(
-                PatternDefinitionId(400),
-                "generic capability fixture",
-                guide_id,
-                PatternMechanismId(404),
-                output_id,
-                vec![GuideDimension {
-                    id: dimension_id,
-                    baseline_angle_degrees: 0.0,
-                    phase: 0.0,
-                    prototype: GuidePrototype::CircularArc {
-                        center: AuthoredPoint2 { x: 0.0, y: 0.0 },
-                        radius: 12.0,
-                        start_angle_degrees: 0.0,
-                        sweep_angle_degrees: 180.0,
-                    },
-                    repetition,
-                }],
-                GeneralizedSiteProduct::AlongGuides {
-                    dimensions: vec![dimension_id],
-                    interval_multiplier: 1.0,
-                    phase: 0.0,
-                },
-                MarkOrientation::Fixed,
-                CoveragePolicy {
-                    guard_steps: 1,
-                    additional_margin: 0.0,
-                },
-            );
-            definition.output_layers = vec![PatternOutputLayer::all(
-                output_id,
-                PatternOutputRealization::GuidePaths {
-                    guide_mechanism_id: guide_id,
-                    style: PathStrokeStyle::default(),
-                },
-            )];
-            project_validated_pattern_definition(
-                &definition,
-                &[EffectivePatternOutputSettings {
-                    output_layer_id: output_id,
-                    response: PatternGeometryResponse::Connected(ConnectedGeometryResponse {
-                        minimum_thickness: 0.0,
-                        maximum_thickness: 1.0,
-                        bias: 0.0,
-                    }),
-                }],
-            )
-            .expect("generic guide capability projects")
-        };
-
-        let single = projection(GuideRepetition::Single);
-        assert!(!single.supports_all(&[PatternCapabilityFlag::StackedPaths]));
-        assert!(!single.supports_all(&[PatternCapabilityFlag::NormalOffsetPaths]));
-        let stacked = projection(GuideRepetition::TransformStack {
-            direction_degrees: 90.0,
-            spacing_multiplier: 1.0,
-        });
-        assert!(stacked.supports_all(&[PatternCapabilityFlag::StackedPaths]));
-        assert!(!stacked.supports_all(&[PatternCapabilityFlag::NormalOffsetPaths]));
-        let normal = projection(GuideRepetition::NormalOffset {
-            spacing: 4.0,
-            cleanup: OffsetCleanup::DissolveCrossings,
-        });
-        assert!(!normal.supports_all(&[PatternCapabilityFlag::StackedPaths]));
-        assert!(normal.supports_all(&[PatternCapabilityFlag::NormalOffsetPaths]));
-    }
-}
+mod drawing_output_tests;
 
 /// Returns the persisted sampling tag without exposing resize or fill payloads.
 const fn region_response_sampling(response: &RegionGeometryResponse) -> RegionSamplingStrategy {
@@ -21547,6 +20654,8 @@ pub struct PropertyFieldContract {
 }
 
 /// Returns exhaustive target-independent metadata for one stable property field.
+/// Structural mark choices resolve against the receiving guide topology; this contract
+/// supplies their full vocabulary without requiring every topology to expose every mark.
 pub const fn property_field_contract(field: PropertyFieldId) -> PropertyFieldContract {
     PropertyFieldContract {
         field,
@@ -22221,7 +21330,9 @@ pub const fn property_field_contract(field: PropertyFieldId) -> PropertyFieldCon
         },
         choice_policy: match field {
             PropertyFieldId::Paint => PropertyChoicePolicy::ModelRolePaint,
-            PropertyFieldId::OutputOrientation | PropertyFieldId::ConnectionProgram => {
+            PropertyFieldId::OutputPrototype
+            | PropertyFieldId::OutputOrientation
+            | PropertyFieldId::ConnectionProgram => {
                 PropertyChoicePolicy::CompatibleStructure
             }
             PropertyFieldId::OutputSiteUseFilterKind => {
@@ -30557,8 +29668,8 @@ mod density_default_tests {
 
         assert_eq!(square.density, 100.0);
         assert_eq!(square, square_large);
-        assert!((landscape.density - 100.0 / 2.0_f64.sqrt()).abs() < 1e-12);
-        assert_eq!(portrait.density, landscape.density);
+        assert_eq!(landscape, square);
+        assert_eq!(portrait, landscape);
         assert!((landscape.resolve(&landscape_canvas).unwrap().across_x - 100.0).abs() < 1e-12);
         assert!((landscape.resolve(&landscape_canvas).unwrap().across_y - 50.0).abs() < 1e-12);
         assert!((portrait.resolve(&portrait_canvas).unwrap().across_x - 50.0).abs() < 1e-12);
@@ -30728,7 +29839,11 @@ mod history_tests {
         DocumentHistory::new(DocumentSession::new(document).expect("parametric session validates"))
     }
 
-    /// Builds two channels linked to one connection-path definition with the supplied authored program.
+    /// Builds two channels linked to one connection-path definition with neutral structural response.
+    /// The supplied program and selection remain Pattern authority; response ranges belong to channels.
+    ///
+    /// # Panics
+    /// Panics if the current single-output definition or linked channel fixture fails validation.
     fn connection_history(program: ConnectionProgram) -> DocumentHistory {
         let definition_id = PatternDefinitionId(60);
         let guide_id = PatternMechanismId(61);
@@ -30748,6 +29863,7 @@ mod history_tests {
         definition.output_layers = vec![PatternOutputLayer::all(
             output_id,
             PatternOutputRealization::ConnectionPaths {
+                selection: ConnectionSelectionIntent::default(),
                 site_mechanism_id: site_id,
                 program,
                 style: PathStrokeStyle::default(),
@@ -30772,7 +29888,7 @@ mod history_tests {
                 output_settings: vec![PatternOutputSettings {
                     output_layer_id: output_id,
                     response: PatternGeometryResponse::Connected(ConnectedGeometryResponse {
-                        minimum_thickness: 0.1,
+                        minimum_thickness: 0.0,
                         maximum_thickness: 1.0,
                         bias: 0.0,
                     }),
@@ -31656,13 +30772,14 @@ mod history_tests {
             .unwrap();
         bundle.definition.output_layers[0].realization =
             PatternOutputRealization::ConnectionPaths {
+                selection: ConnectionSelectionIntent::default(),
                 site_mechanism_id: site,
                 program: connection_program(ConnectionProgramKind::NearestLinks),
                 style: PathStrokeStyle::default(),
             };
         bundle.output_settings[0].response =
             PatternGeometryResponse::Connected(ConnectedGeometryResponse {
-                minimum_thickness: 0.1,
+                minimum_thickness: 0.0,
                 maximum_thickness: 1.0,
                 bias: 0.0,
             });
@@ -32477,6 +31594,9 @@ mod history_tests {
     }
 
     /// Materializes one connection preset wrapper atomically while retaining the fresh output/site IDs.
+    ///
+    /// # Panics
+    /// Panics when fixture construction or the asserted typed authority contract fails.
     #[test]
     fn connection_recipe_wrapper_materializes_only_eligible_families() {
         let mut history = connection_history(ConnectionProgram::NearestLinks {
@@ -32494,6 +31614,7 @@ mod history_tests {
             seed: 7,
         };
         let recipe = PatternDefinitionRecipe::connected(PatternStructureRecipe::ConnectionPaths {
+            selection: ConnectionSelectionIntent::default(),
             definition: Box::new(PatternStructureRecipe::StraightGrid(
                 PatternDefinitionDraft {
                     name: "maze grid".into(),
@@ -32531,6 +31652,7 @@ mod history_tests {
                         site_mechanism_id,
                         program: materialized_program,
                         style,
+                        selection,
                     },
                 ..
             },
@@ -32539,6 +31661,7 @@ mod history_tests {
             panic!("connection recipe must replace its one mark output")
         };
         assert_eq!(materialized_program, &program);
+        assert_eq!(*selection, ConnectionSelectionIntent::default());
         assert_eq!(*style, PathStrokeStyle::default());
         assert!(
             definition
@@ -32556,7 +31679,10 @@ mod history_tests {
             .expect("materialized base definition")
             .clone();
         let invalid = PatternDefinitionRecipe::connected(PatternStructureRecipe::ConnectionPaths {
+            selection: ConnectionSelectionIntent::default(),
             definition: Box::new(PatternStructureRecipe::RandomSites {
+                nominal_spacing: Some(DEFAULT_RANDOM_NOMINAL_SPACING),
+                refinement: RandomSiteRefinement::default(),
                 name: "invalid maze dispersion".into(),
                 coverage: CoveragePolicy {
                     guard_steps: 1,
@@ -32627,12 +31753,15 @@ mod history_tests {
         );
     }
 
-    /// Proves keyed delta insertion and replacement follow structural output order without lifting the public gate.
+    /// Checks ordering and pruning for output-local stroke bias, independently of document cardinality.
+    ///
+    /// # Panics
+    /// Panics if keyed bias edits lose their order or accept a channel-owned response field.
     #[test]
     fn keyed_delta_helpers_order_insertions_and_prune_only_incompatible_entries() {
         let mut definition = PatternDefinition::supported_straight_grid(
             PatternDefinitionId(1),
-            "two output helper",
+            "stroke bias ordering",
             PatternMechanismId(1),
             PatternMechanismId(2),
             PatternOutputLayerId(10),
@@ -32641,36 +31770,36 @@ mod history_tests {
                 additional_margin: 0.0,
             },
         );
-        definition.output_layers.push(PatternOutputLayer::all(
-            PatternOutputLayerId(11),
-            PatternOutputRealization::CircularMarks {
-                site_mechanism_id: PatternMechanismId(2),
-            },
-        ));
+        let mut output_settings = Vec::new();
+        definition.output_layers.clear();
+        for id in [PatternOutputLayerId(10), PatternOutputLayerId(11)] {
+            definition.output_layers.push(PatternOutputLayer::all(
+                id,
+                PatternOutputRealization::GuidePaths {
+                    tone_sample_spacing: ToneSampleSpacing::default(),
+                    guide_mechanism_id: PatternMechanismId(1),
+                    style: PathStrokeStyle::default(),
+                },
+            ));
+            output_settings.push(PatternOutputSettings {
+                output_layer_id: id,
+                response: PatternGeometryResponse::Connected(ConnectedGeometryResponse {
+                    minimum_thickness: 0.0,
+                    maximum_thickness: 1.0,
+                    bias: 0.0,
+                }),
+            });
+        }
         let bundle = PatternDefinitionBundle {
             definition,
-            output_settings: vec![
-                PatternOutputSettings {
-                    output_layer_id: PatternOutputLayerId(10),
-                    response: PatternGeometryResponse::Marks(MarkGeometryResponse {
-                        minimum_fill: 0.0,
-                        maximum_fill: 1.0,
-                    }),
-                },
-                PatternOutputSettings {
-                    output_layer_id: PatternOutputLayerId(11),
-                    response: PatternGeometryResponse::Marks(MarkGeometryResponse {
-                        minimum_fill: 0.0,
-                        maximum_fill: 1.0,
-                    }),
-                },
-            ],
+            output_settings,
         };
-        let delta = |output_layer_id, minimum_fill_delta| PatternOutputResponseDelta {
+        let delta = |output_layer_id, bias_delta| PatternOutputResponseDelta {
             output_layer_id,
-            delta: ChannelGeometryResponseDelta::Marks(MarkGeometryResponseDelta {
-                minimum_fill_delta: Some(minimum_fill_delta),
-                maximum_fill_delta: None,
+            delta: ChannelGeometryResponseDelta::Connected(ConnectedGeometryResponseDelta {
+                minimum_thickness_delta: None,
+                maximum_thickness_delta: None,
+                bias_delta: Some(bias_delta),
             }),
         };
         let mut deltas = Vec::new();
@@ -32699,13 +31828,8 @@ mod history_tests {
             delta(PatternOutputLayerId(10), 0.3),
         )
         .expect("existing output replaces in place");
-        assert_eq!(
-            deltas[0].delta,
-            ChannelGeometryResponseDelta::Marks(MarkGeometryResponseDelta {
-                minimum_fill_delta: Some(0.3),
-                maximum_fill_delta: None,
-            })
-        );
+        assert_eq!(deltas[0], delta(PatternOutputLayerId(10), 0.3));
+        let accepted = deltas.clone();
         assert_eq!(
             upsert_pattern_output_delta_in_order(
                 &bundle,
@@ -32731,21 +31855,30 @@ mod history_tests {
                     ),
                 },
             )
-            .expect_err("kind mismatch rejects")
+            .expect_err("thickness belongs to the channel")
             .path(),
-            "channel.pattern.output_deltas.kind"
+            "channel.response.ownership"
         );
+        let wrong_kind = PatternOutputResponseDelta {
+            output_layer_id: PatternOutputLayerId(10),
+            delta: ChannelGeometryResponseDelta::Marks(MarkGeometryResponseDelta {
+                minimum_fill_delta: Some(0.1),
+                maximum_fill_delta: None,
+            }),
+        };
+        assert_eq!(
+            upsert_pattern_output_delta_in_order(&bundle, &mut deltas, wrong_kind.clone())
+                .expect_err("mark delta on a stroke")
+                .path(),
+            "channel.pattern.output_deltas.kind",
+        );
+        assert_eq!(deltas, accepted);
         let retained = prune_output_response_deltas_for_bundle(
             &bundle,
             &[
                 delta(PatternOutputLayerId(11), 0.2),
-                PatternOutputResponseDelta {
-                    output_layer_id: PatternOutputLayerId(12),
-                    delta: ChannelGeometryResponseDelta::Marks(MarkGeometryResponseDelta {
-                        minimum_fill_delta: Some(0.4),
-                        maximum_fill_delta: None,
-                    }),
-                },
+                delta(PatternOutputLayerId(12), 0.4),
+                wrong_kind,
             ],
         );
         assert_eq!(retained, vec![delta(PatternOutputLayerId(11), 0.2)]);

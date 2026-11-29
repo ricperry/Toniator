@@ -1,9 +1,10 @@
 [package]
 name = "toniator-app"
-version = "0.4.7"
+version = "0.4.8"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository = "https://github.com/ricperry/Toniator"
 
 [dependencies]
 creatiator = { workspace = true, features = ["gtk"] }

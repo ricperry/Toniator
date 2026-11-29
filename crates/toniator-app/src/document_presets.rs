@@ -651,17 +651,14 @@ pub(crate) fn choose_save(state: &Rc<RefCell<AppState>>) {
     }
     set_initial_folder(&dialog, &state.borrow());
     let state = Rc::clone(state);
-    dialog.save(Some(&parent), None::<&gio::Cancellable>, move |result| {
+    glib::MainContext::default().spawn_local(async move {
+        let result=creatiator::choose_save_path(&dialog,parent.upcast_ref(),preset_path).await;
         if !accepts(&state, id, Phase::SaveChooser) {
             return;
         }
         match result {
-            Ok(file) => match file.path() {
-                Some(path) => {
-                    inspect_destination(&state, id, preset_path(path), capture, configuration)
-                }
-                None => fail(&state, id, "Choose a local folder for the Preset.".into()),
-            },
+            Ok(Some((_chosen,path))) => inspect_destination(&state,id,path,capture,configuration),
+            Ok(None) => fail(&state,id,"Choose a local folder for the Preset.".into()),
             Err(error) if dismissed(&error) => {
                 finish(&state, id);
             }

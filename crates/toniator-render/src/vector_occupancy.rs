@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use toniator_domain::CanvasSpec;
 use toniator_geometry::{CanonicalFillRule, CanonicalMark, CurveSegment};
 
+#[path = "vector_occupancy_convex.rs"]
+mod convex;
+
 type Contour = Vec<[f64; 2]>;
 type FilledShape = Vec<Contour>;
 
@@ -40,7 +43,9 @@ pub struct VectorOccupancyMeasurement {
 /// Measures a single canonical output's opaque union, independently of paint and channel model.
 ///
 /// Each primitive is normalized under its own fill rule before its positive subject fill is
-/// unioned and intersected with the canvas in one Boolean operation. Overlap, reversed
+/// unioned and intersected with the canvas in one Boolean operation. Strict convex integer
+/// boundaries with exactly one revolution normalize by orientation alone; all other shapes
+/// retain the original solver. Overlap, reversed
 /// windings, holes, and off-canvas shapes therefore retain their canonical meaning. Coordinates
 /// and tolerances are normalized by the canvas long axis before i64 Boolean quantization.
 /// Flattening polls cancellation during bounded subdivision and Kurbo callbacks; a callback
@@ -125,12 +130,17 @@ pub fn measure_geometry_vector_occupancy(
             }
         }
         check_cancel(is_cancelled)?;
-        let integer = quantize_contours(&shape, &adapter, is_cancelled)?;
-        let mut one = i_overlay::core::overlay::Overlay::<i64>::from_subj(&integer)
-            .overlay(OverlayRule::Subject, rule);
-        check_cancel(is_cancelled)?;
-        reserve_integer_storage(&mut normalized, one.len())?;
-        normalized.append(&mut one);
+        let mut integer = quantize_contours(&shape, &adapter, is_cancelled)?;
+        if convex::normalize(&mut integer, is_cancelled)? {
+            reserve_integer_storage(&mut normalized, 1)?;
+            normalized.push(integer);
+        } else {
+            let mut one = i_overlay::core::overlay::Overlay::<i64>::from_subj(&integer)
+                .overlay(OverlayRule::Subject, rule);
+            check_cancel(is_cancelled)?;
+            reserve_integer_storage(&mut normalized, one.len())?;
+            normalized.append(&mut one);
+        }
         Ok(())
     };
     for part in geometry.parts() {

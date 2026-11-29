@@ -416,13 +416,43 @@ impl Overlay<i64> {
         fill_rule: FillRule,
         control: &mut CheckedOverlayControl<'_>,
     ) -> Result<CheckedOverlayResult, CheckedOverlayError> {
-        let original = &self.segments;
+        self.overlay_checked_storage(overlay_rule, fill_rule, control, false)
+    }
+
+    /// Consumes an overlay whose original input is not needed for later refined readback.
+    /// Retries retain original segments until splitting and charged sorting succeed. The final
+    /// attempt releases original storage before graph construction; graph scratch drops before
+    /// the caller receives accepted integer shapes. Work, checks and certificates are unchanged.
+    /// # Errors
+    /// Returns the borrowed checked route's cancellation, work, convergence or certificate errors.
+    pub(crate) fn into_overlay_checked(
+        mut self,
+        overlay_rule: OverlayRule,
+        fill_rule: FillRule,
+        control: &mut CheckedOverlayControl<'_>,
+    ) -> Result<CheckedOverlayResult, CheckedOverlayError> {
+        self.overlay_checked_storage(overlay_rule, fill_rule, control, true)
+    }
+
+    /// Runs the common checked algorithm with an explicit last-owner storage policy.
+    /// Original input stays intact through every retriable split. After a successful split/sort,
+    /// no branch retries; disposable callers can release input before fill and graph allocation.
+    /// Local split scratch drops before graph construction and split segments before extraction.
+    /// # Errors
+    /// Returns unchanged cancellation, cumulative work, convergence or certificate failures.
+    fn overlay_checked_storage(
+        &mut self,
+        overlay_rule: OverlayRule,
+        fill_rule: FillRule,
+        control: &mut CheckedOverlayControl<'_>,
+        disposable: bool,
+    ) -> Result<CheckedOverlayResult, CheckedOverlayError> {
         for exponent in [0, 2, 4] {
             control.begin_attempt();
-            if !control.charge_work(original.len()) {
+            if !control.charge_work(self.segments.len()) {
                 return Err(control.error.unwrap());
             }
-            let mut segments = original.clone();
+            let mut segments = self.segments.clone();
             let solver = crate::core::solver::Solver {
                 precision: Precision {
                     start: exponent,
@@ -442,11 +472,20 @@ impl Overlay<i64> {
             if !control.sort(segments.len()) {
                 return Err(control.error.unwrap());
             }
+            drop(split_solver);
+            if disposable {
+                self.segments = Vec::new();
+            }
             let mut buffer = self.boolean_buffer.take().unwrap_or_default();
-            let shapes = self
-                .graph_builder
-                .build_boolean_overlay(fill_rule, overlay_rule, self.options, &solver, &segments)
-                .extract_shapes(overlay_rule, &mut buffer);
+            let graph = self.graph_builder.build_boolean_overlay(
+                fill_rule,
+                overlay_rule,
+                self.options,
+                &solver,
+                &segments,
+            );
+            drop(segments);
+            let shapes = graph.extract_shapes(overlay_rule, &mut buffer);
             self.boolean_buffer = Some(buffer);
             // Graph extraction and allocation are synchronous upstream phases. Account their
             // outputs and poll before publication, without claiming in-phase cancellation.
@@ -472,6 +511,84 @@ impl Overlay<i64> {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    /// Matches disposable and retained storage for geometry, debt, work, polls and bounded retries.
+    /// Failed split attempts retain their original input, including all three zero-round retries.
+    /// # Panics
+    /// Panics if storage ownership changes any successful result or checked failure boundary.
+    #[test]
+    fn disposable_checked_matches_borrowed_geometry_work_retry_and_cancellation() {
+        use core::cell::Cell;
+        let subject = vec![
+            IntPoint::new(0, 0),
+            IntPoint::new(10, 7),
+            IntPoint::new(0, 7),
+            IntPoint::new(10, 0),
+        ];
+        let clip = vec![
+            IntPoint::new(2, -1),
+            IntPoint::new(9, -1),
+            IntPoint::new(9, 9),
+            IntPoint::new(2, 9),
+        ];
+        for rule in [FillRule::EvenOdd, FillRule::NonZero] {
+            for operation in [OverlayRule::Subject, OverlayRule::Intersect] {
+                for rounds in [0, 16] {
+                    for limit in [0, 1, 64, 1_000_000] {
+                        for cancel_at in [1, 4, usize::MAX] {
+                            let mut facts = Vec::new();
+                            for disposable in [false, true] {
+                                let calls = Cell::new(0usize);
+                                let cancelled = || {
+                                    calls.set(calls.get() + 1);
+                                    calls.get() >= cancel_at
+                                };
+                                let mut control = CheckedOverlayControl::new(limit, &cancelled)
+                                    .with_max_split_rounds(rounds)
+                                    .with_spatial_certificate([-20, -20, 20, 20]);
+                                let mut overlay = Overlay::from_subj_and_clip(&subject, &clip);
+                                let original = overlay.segments.clone();
+                                let result = if disposable {
+                                    overlay.into_overlay_checked(operation, rule, &mut control)
+                                } else {
+                                    let result =
+                                        overlay.overlay_checked(operation, rule, &mut control);
+                                    assert_eq!(overlay.segments.len(), original.len());
+                                    for (actual, expected) in overlay.segments.iter().zip(&original)
+                                    {
+                                        assert_eq!(actual.x_segment.a, expected.x_segment.a);
+                                        assert_eq!(actual.x_segment.b, expected.x_segment.b);
+                                        assert_eq!(actual.count, expected.count);
+                                    }
+                                    result
+                                }
+                                .map(|result| (result.shapes, result.doubled_area));
+                                if rounds == 0 && limit == 1_000_000 && cancel_at == usize::MAX {
+                                    assert_eq!(control.attempts(), 3);
+                                    assert_eq!(result, Err(CheckedOverlayError::NonConvergent));
+                                }
+                                let regions = control.take_spatial_certificate().map(|regions| {
+                                    regions
+                                        .into_iter()
+                                        .map(|region| (region.bounds, region.doubled_area))
+                                        .collect::<Vec<_>>()
+                                });
+                                facts.push((
+                                    result,
+                                    control.operations(),
+                                    control.attempts(),
+                                    control.split_rounds(),
+                                    calls.get(),
+                                    regions,
+                                ));
+                            }
+                            assert_eq!(facts[0], facts[1]);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// Keeps zero/single-bucket paths allocation-free and retains complete support through promotion.
     /// # Panics
