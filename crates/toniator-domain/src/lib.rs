@@ -3790,11 +3790,16 @@ impl SourceTone {
     }
 
     /// Applies level normalization, gamma, and centered contrast before the
-    /// existing mapping gain and bias are applied by [`SourceMapping`].
+    /// existing mapping gain and bias are applied by [`SourceMapping`]. Unit gamma
+    /// preserves the normalized component exactly, including at both endpoints.
     pub fn transform(self, value: f64) -> f64 {
         let normalized =
             ((value - self.black_point) / (self.white_point - self.black_point)).clamp(0.0, 1.0);
-        let gamma = normalized.powf(1.0 / self.gamma);
+        let gamma = if self.gamma == 1.0 {
+            normalized
+        } else {
+            normalized.powf(1.0 / self.gamma)
+        };
         (0.5 + (gamma - 0.5) * self.contrast).clamp(0.0, 1.0)
     }
 

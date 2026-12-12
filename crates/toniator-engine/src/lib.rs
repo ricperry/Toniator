@@ -4596,6 +4596,8 @@ fn evaluate_accepted_scene_raster(
 
 /// Runs the shared CPU final consumer with the unchanged raster identity, precision and bounds.
 /// Canonical transactions stay caller-owned until scheduler/session acceptance.
+/// Preview misses may reuse exact accepted channel plates and return a bounded private replacement;
+/// scene-only handoffs and other raster consumers leave the accepted plate slot unchanged.
 ///
 /// # Errors
 /// Propagates the renderer's failure or cancellation without publishing cache candidates.
@@ -4660,7 +4662,12 @@ fn rasterize_cached_document_scene(
                 || {
                     match raster_request {
                         RasterRequest::Preview(target) => {
-                            rasterize_preview_cancellable_with_progress(
+                            let empty_plates = toniator_render::PreviewPlateCache::default();
+                            let accepted_plates = accepted
+                                .preview_plates
+                                .as_deref()
+                                .unwrap_or(&empty_plates);
+                            toniator_render::rasterize_preview_cached_cancellable_with_progress(
                                 &scene,
                                 target,
                                 toniator_render::RasterizationLimits::new(
@@ -4675,7 +4682,12 @@ fn rasterize_cached_document_scene(
                                         unit_stage_progress(completed, total),
                                     );
                                 },
+                                accepted_plates,
                             )
+                            .map(|(surface, plates)| {
+                                transaction.preview_plates = Some(Arc::new(plates));
+                                surface
+                            })
                         }
                         RasterRequest::Native => rasterize_cancellable_with_progress(
                             &scene,
@@ -5850,6 +5862,7 @@ fn evaluate_cached_scene(
             uniform_density_fits,
             scene: Some((scene_key, scene, scene_guard)),
             raster: None,
+            preview_plates: None,
         },
     })
 }
@@ -8796,6 +8809,7 @@ struct DocumentDerivedCache {
     )>,
     scene: Option<(String, Arc<RenderScene>, Option<Arc<SceneReuseGuard>>)>,
     raster: Option<(String, Arc<RasterSurface>)>,
+    preview_plates: Option<Arc<toniator_render::PreviewPlateCache>>,
 }
 
 #[derive(Clone, Default)]
@@ -8811,6 +8825,7 @@ struct DocumentCacheTransaction {
     )>,
     scene: Option<(String, Arc<RenderScene>, Option<Arc<SceneReuseGuard>>)>,
     raster: Option<(String, Arc<RasterSurface>)>,
+    preview_plates: Option<Arc<toniator_render::PreviewPlateCache>>,
 }
 
 /// Holds a private raster-free candidate and the transaction committed only on acceptance.
@@ -8833,6 +8848,8 @@ impl DocumentDerivedCache {
 
     /// Publishes an accepted transaction, preserving upstream ownership for a raster-only tail.
     /// Ordinary canonical transactions replace their complete family/realization population.
+    /// Scene-only handoffs preserve the last accepted preview plates until a raster transaction
+    /// replaces them; failed, canceled and rejected candidates never reach this method.
     fn commit(&mut self, transaction: DocumentCacheTransaction) {
         if let Some(source) = transaction.decoded_source {
             self.decoded_source = Some(source);
@@ -8848,6 +8865,9 @@ impl DocumentDerivedCache {
         }
         if let Some(raster) = transaction.raster {
             self.raster = Some(raster);
+        }
+        if let Some(plates) = transaction.preview_plates {
+            self.preview_plates = Some(plates);
         }
     }
 }
@@ -8893,6 +8913,7 @@ pub(crate) mod test_support {
     };
 
     include!("scene_ready_tests.rs");
+    include!("preview_plate_tests.rs");
 
     const GUARD: Duration = Duration::from_secs(15);
     const CHANNEL_ID: ChannelId = ChannelId(1);
