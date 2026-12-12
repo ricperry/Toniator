@@ -9,6 +9,10 @@
 mod materialization;
 pub use materialization::prepare_geometry_for_canvas;
 mod area_raster;
+#[cfg(test)]
+mod preview_pixel_tail_tests;
+mod preview_plates;
+pub use preview_plates::PreviewPlateCache;
 /// Optional approximate circle-only GPU final consumer; never an Accurate raster authority.
 #[cfg(feature = "fast-preview")]
 pub mod fast_preview;
@@ -41,6 +45,8 @@ use toniator_geometry::{
 };
 
 const SUBPIXEL_GRID: u32 = 8;
+/// Fixed independent pixel batches bound cancellation gaps without a callback per component.
+const RASTER_PIXEL_CHUNK: usize = 512;
 const MAX_PREVIEW_PIXELS: u64 = 64 * 1024 * 1024;
 const MAX_OUTPUT_PIXELS: u64 = 64 * 1024 * 1024;
 /// Exact Stage 20E2 upper bound for adaptive flattened edges in one raster request.
@@ -2411,14 +2417,29 @@ impl RasterPixelSink for Vec<PremultipliedLinearPixel> {
     /// # Panics
     /// Panics only if a shared geometry walker supplies an index outside its checked target.
     fn paint_shape(&mut self, index: usize, coverage: f64, color: &ColorValue, opacity: f64) {
-        let source = PremultipliedLinearPixel {
-            red: color.red * color.alpha * opacity * coverage,
-            green: color.green * color.alpha * opacity * coverage,
-            blue: color.blue * color.alpha * opacity * coverage,
-            alpha: color.alpha * opacity * coverage,
-        };
-        source_over(&mut self[index], source);
+        source_over(
+            &mut self[index],
+            shape_source_pixel(coverage, color, opacity),
+        );
     }
+}
+
+/// Forms the shared closed-shape source with the historical multiplication order, before source-over.
+fn shape_source_pixel(coverage: f64, color: &ColorValue, opacity: f64) -> PremultipliedLinearPixel {
+    PremultipliedLinearPixel {
+        red: color.red * color.alpha * opacity * coverage,
+        green: color.green * color.alpha * opacity * coverage,
+        blue: color.blue * color.alpha * opacity * coverage,
+        alpha: color.alpha * opacity * coverage,
+    }
+}
+
+/// Reconstructs exactly one opaque-union emission into its original untouched transparent pixel.
+/// Eligibility guarantees a single final coverage emission per pixel; opacity is applied afterwards.
+fn opaque_coverage_pixel(coverage: f64, color: &ColorValue) -> PremultipliedLinearPixel {
+    let mut pixel = background_pixel(RasterBackground::Transparent);
+    source_over(&mut pixel, shape_source_pixel(coverage, color, 1.0));
+    pixel
 }
 
 impl RasterPixelSink for OccupancyMask {
@@ -2984,57 +3005,41 @@ pub fn rasterize_preview_cancellable_with_progress(
     is_cancelled: &(dyn Fn() -> bool + Sync),
     report_progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<RasterSurface, RenderError> {
-    let prepared_scene = materialization::prepare_scene(scene, is_cancelled)?;
-    let scene = prepared_scene.as_ref();
-
-    let transform = PreviewTransform::for_scene(scene, target);
-    if ![
-        transform.scale,
-        transform.offset_x,
-        transform.offset_y,
-        transform.right,
-        transform.bottom,
-    ]
-    .iter()
-    .all(|value| value.is_finite())
-    {
-        return Err(RenderError::new(
-            "preview.target",
-            "resolved viewport transform exceeds finite raster coordinates",
-        ));
-    }
-    let width = target.width;
-    let height = target.height;
-    let mut work = RasterWork::with_progress(
+    preview_plates::rasterize(
+        scene,
+        target,
         limits,
-        output_antialiasing(scene.model, RasterAntialiasing::On),
         is_cancelled,
-        raster_progress_unit_count(scene),
         report_progress,
-    );
-    work.preview_clip = Some(transform);
-    let model = scene.model;
-    let mut pixels = match model {
-        Some(model) => begin_model_composition(model, width, height)?,
-        None => begin_source_over_composition(width, height)?,
-    };
-    for layer in &scene.layers {
-        let layer_pixels =
-            rasterize_layer_with_transform(layer, width, height, transform, &mut work)?;
-        match model {
-            Some(model) => compose_model_layer(model, &mut pixels, &layer_pixels, is_cancelled)?,
-            None => compose_source_over_layer(&mut pixels, &layer_pixels, is_cancelled)?,
-        }
-    }
-    if let Some(model) = model {
-        finish_model_composition(model, &mut pixels, is_cancelled)?;
-    }
-    work.parallel_phase();
-    apply_background(&mut pixels, target.background(), is_cancelled)?;
-    work.parallel_phase();
-    let surface = pixels_from_linear(width, height, pixels, is_cancelled)?;
-    work.parallel_phase();
-    Ok(surface)
+        None,
+        0,
+    )
+    .map(|(surface, _)| surface)
+}
+
+/// Renders an Accurate preview with optional accepted, bounded pre-opacity channel plates.
+/// Returned plates are private candidates: callers must publish them only with accepted pixels.
+/// Geometry, paint, target, precision and request-wide resource accounting remain authoritative.
+/// # Errors
+/// Returns ordinary preview diagnostics or cancellation without changing accepted final pixels.
+/// Typed allocation refusal may evict optional accepted planes before one ordinary bounded retry.
+pub fn rasterize_preview_cached_cancellable_with_progress(
+    scene: &RenderScene,
+    target: PreviewRasterTarget,
+    limits: RasterizationLimits,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+    report_progress: &(dyn Fn(usize, usize) + Sync),
+    accepted: &PreviewPlateCache,
+) -> Result<(RasterSurface, PreviewPlateCache), RenderError> {
+    preview_plates::rasterize(
+        scene,
+        target,
+        limits,
+        is_cancelled,
+        report_progress,
+        Some(accepted),
+        128 * 1024 * 1024,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -3714,6 +3719,37 @@ fn compose_model_layer(
     layer: &[PremultipliedLinearPixel],
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<(), RenderError> {
+    compose_model_plate(model, accumulator, layer, 1.0, is_cancelled)
+}
+
+/// Composes immutable local paint after the same pre-composition opacity multiplications.
+/// Cached planes remain unchanged; multiplication order matches `apply_plate_opacity`.
+/// # Errors
+/// Returns cancellation or mismatched buffer dimensions without publishing partial pixels.
+fn compose_model_plate(
+    model: HalftoneChannelModel,
+    accumulator: &mut [PremultipliedLinearPixel],
+    layer: &[PremultipliedLinearPixel],
+    opacity: f64,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<(), RenderError> {
+    compose_model_source(model, accumulator, layer, opacity, is_cancelled, |source| {
+        *source
+    })
+}
+
+/// Composes either full RGBA or exactly reconstructed coverage sources through one model authority.
+/// Each source is decoded once before the unchanged channel-opacity multiplications.
+/// # Errors
+/// Returns cancellation or mismatched dimensions without accepting a partial raster.
+fn compose_model_source<T: Sync>(
+    model: HalftoneChannelModel,
+    accumulator: &mut [PremultipliedLinearPixel],
+    layer: &[T],
+    opacity: f64,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+    decode: impl Fn(&T) -> PremultipliedLinearPixel + Sync,
+) -> Result<(), RenderError> {
     if accumulator.len() != layer.len() {
         return Err(RenderError::new(
             "raster.composition",
@@ -3721,41 +3757,45 @@ fn compose_model_layer(
         ));
     }
     accumulator
-        .par_iter_mut()
-        .zip(layer.par_iter())
-        .try_for_each(|(destination, source)| {
+        .par_chunks_mut(RASTER_PIXEL_CHUNK)
+        .zip(layer.par_chunks(RASTER_PIXEL_CHUNK))
+        .try_for_each(|(destinations, sources)| {
             check_parallel_raster_cancellation(is_cancelled)?;
-            match model {
-                HalftoneChannelModel::Rgb => {
-                    destination.red = (destination.red + source.red).clamp(0.0, 1.0);
-                    destination.green = (destination.green + source.green).clamp(0.0, 1.0);
-                    destination.blue = (destination.blue + source.blue).clamp(0.0, 1.0);
-                    destination.alpha = (destination.alpha + source.alpha).clamp(0.0, 1.0);
+            for (destination, source) in destinations.iter_mut().zip(sources) {
+                let source = scaled_plate_pixel(decode(source), opacity);
+                match model {
+                    HalftoneChannelModel::Rgb => {
+                        destination.red = (destination.red + source.red).clamp(0.0, 1.0);
+                        destination.green = (destination.green + source.green).clamp(0.0, 1.0);
+                        destination.blue = (destination.blue + source.blue).clamp(0.0, 1.0);
+                        destination.alpha = (destination.alpha + source.alpha).clamp(0.0, 1.0);
+                    }
+                    HalftoneChannelModel::Cmyk if source.alpha > 0.0 => {
+                        let straight = [
+                            source.red / source.alpha,
+                            source.green / source.alpha,
+                            source.blue / source.alpha,
+                        ];
+                        destination.red *= 1.0 - source.alpha * (1.0 - straight[0]);
+                        destination.green *= 1.0 - source.alpha * (1.0 - straight[1]);
+                        destination.blue *= 1.0 - source.alpha * (1.0 - straight[2]);
+                        destination.alpha *= 1.0 - source.alpha;
+                    }
+                    HalftoneChannelModel::Cmyk => {}
+                    HalftoneChannelModel::SourceColorAlpha => source_over(destination, source),
                 }
-                HalftoneChannelModel::Cmyk if source.alpha > 0.0 => {
-                    let straight = [
-                        source.red / source.alpha,
-                        source.green / source.alpha,
-                        source.blue / source.alpha,
-                    ];
-                    destination.red *= 1.0 - source.alpha * (1.0 - straight[0]);
-                    destination.green *= 1.0 - source.alpha * (1.0 - straight[1]);
-                    destination.blue *= 1.0 - source.alpha * (1.0 - straight[2]);
-                    destination.alpha *= 1.0 - source.alpha;
-                }
-                HalftoneChannelModel::Cmyk => {}
-                HalftoneChannelModel::SourceColorAlpha => source_over(destination, *source),
             }
             Ok(())
-        })
+        })?;
+    check_parallel_raster_cancellation(is_cancelled)
 }
 
 /// Finalizes a modeled streaming accumulator into premultiplied linear output.
 ///
 /// # Errors
 ///
-/// Returns cancellation before mutating a further independent accumulator
-/// pixel. RGB and SourceColorAlpha require no conversion but still poll the
+/// Returns cancellation before each fixed pixel chunk and after completion.
+/// RGB and SourceColorAlpha require no conversion but still poll the
 /// canonical cancellation authority.
 fn finish_model_composition(
     model: HalftoneChannelModel,
@@ -3765,15 +3805,25 @@ fn finish_model_composition(
     if model != HalftoneChannelModel::Cmyk {
         return check_parallel_raster_cancellation(is_cancelled);
     }
-    accumulator.par_iter_mut().try_for_each(|pixel| {
-        check_parallel_raster_cancellation(is_cancelled)?;
-        let alpha = (1.0 - pixel.alpha).clamp(0.0, 1.0);
-        pixel.red = boundary_clamp(pixel.red - (1.0 - alpha));
-        pixel.green = boundary_clamp(pixel.green - (1.0 - alpha));
-        pixel.blue = boundary_clamp(pixel.blue - (1.0 - alpha));
-        pixel.alpha = alpha;
-        Ok(())
-    })
+    accumulator
+        .par_chunks_mut(RASTER_PIXEL_CHUNK)
+        .try_for_each(|chunk| {
+            check_parallel_raster_cancellation(is_cancelled)?;
+            for pixel in chunk {
+                finish_cmyk_pixel(pixel);
+            }
+            Ok(())
+        })?;
+    check_parallel_raster_cancellation(is_cancelled)
+}
+
+/// Completes one CMYK transmittance pixel with the shared historical boundary equations.
+fn finish_cmyk_pixel(pixel: &mut PremultipliedLinearPixel) {
+    let alpha = (1.0 - pixel.alpha).clamp(0.0, 1.0);
+    pixel.red = boundary_clamp(pixel.red - (1.0 - alpha));
+    pixel.green = boundary_clamp(pixel.green - (1.0 - alpha));
+    pixel.blue = boundary_clamp(pixel.blue - (1.0 - alpha));
+    pixel.alpha = alpha;
 }
 
 /// Folds one just-rasterized layer into an ordinary source-over accumulator.
@@ -3787,6 +3837,45 @@ fn compose_source_over_layer(
     layer: &[PremultipliedLinearPixel],
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<(), RenderError> {
+    compose_source_over_plate(accumulator, layer, 1.0, is_cancelled)
+}
+
+/// Scales a private source value exactly as the existing post-raster opacity pass.
+fn scaled_plate_pixel(
+    mut source: PremultipliedLinearPixel,
+    opacity: f64,
+) -> PremultipliedLinearPixel {
+    if opacity != 1.0 {
+        source.red *= opacity;
+        source.green *= opacity;
+        source.blue *= opacity;
+        source.alpha *= opacity;
+    }
+    source
+}
+
+/// Folds read-only pre-opacity paint into ordinary source-over using the shared opacity order.
+/// # Errors
+/// Returns cancellation or a buffer dimension diagnostic without mutating retained planes.
+fn compose_source_over_plate(
+    accumulator: &mut [PremultipliedLinearPixel],
+    layer: &[PremultipliedLinearPixel],
+    opacity: f64,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<(), RenderError> {
+    compose_source_over_source(accumulator, layer, opacity, is_cancelled, |source| *source)
+}
+
+/// Composes full or reconstructed immutable paint through the existing source-over equations.
+/// # Errors
+/// Returns cancellation or mismatched dimensions before accepting final pixels.
+fn compose_source_over_source<T: Sync>(
+    accumulator: &mut [PremultipliedLinearPixel],
+    layer: &[T],
+    opacity: f64,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+    decode: impl Fn(&T) -> PremultipliedLinearPixel + Sync,
+) -> Result<(), RenderError> {
     if accumulator.len() != layer.len() {
         return Err(RenderError::new(
             "raster.composition",
@@ -3794,13 +3883,16 @@ fn compose_source_over_layer(
         ));
     }
     accumulator
-        .par_iter_mut()
-        .zip(layer.par_iter())
-        .try_for_each(|(destination, source)| {
+        .par_chunks_mut(RASTER_PIXEL_CHUNK)
+        .zip(layer.par_chunks(RASTER_PIXEL_CHUNK))
+        .try_for_each(|(destinations, sources)| {
             check_parallel_raster_cancellation(is_cancelled)?;
-            source_over(destination, *source);
+            for (destination, source) in destinations.iter_mut().zip(sources) {
+                source_over(destination, scaled_plate_pixel(decode(source), opacity));
+            }
             Ok(())
-        })
+        })?;
+    check_parallel_raster_cancellation(is_cancelled)
 }
 
 /// Composes supplied test layers through the same streaming model accumulator.
@@ -3853,7 +3945,7 @@ fn source_over(destination: &mut PremultipliedLinearPixel, source: Premultiplied
 ///
 /// # Errors
 ///
-/// Returns canonical cancellation before a worker mutates its next local pixel.
+/// Returns canonical cancellation before each fixed pixel chunk and at completion.
 fn apply_background(
     pixels: &mut [PremultipliedLinearPixel],
     background: RasterBackground,
@@ -3863,15 +3955,20 @@ fn apply_background(
         return check_parallel_raster_cancellation(is_cancelled);
     }
     let background = background_pixel(background);
-    pixels.par_iter_mut().try_for_each(|pixel| {
-        check_parallel_raster_cancellation(is_cancelled)?;
-        let remaining = 1.0 - pixel.alpha;
-        pixel.red += background.red * remaining;
-        pixel.green += background.green * remaining;
-        pixel.blue += background.blue * remaining;
-        pixel.alpha = 1.0;
-        Ok(())
-    })
+    pixels
+        .par_chunks_mut(RASTER_PIXEL_CHUNK)
+        .try_for_each(|chunk| {
+            check_parallel_raster_cancellation(is_cancelled)?;
+            for pixel in chunk {
+                let remaining = 1.0 - pixel.alpha;
+                pixel.red += background.red * remaining;
+                pixel.green += background.green * remaining;
+                pixel.blue += background.blue * remaining;
+                pixel.alpha = 1.0;
+            }
+            Ok(())
+        })?;
+    check_parallel_raster_cancellation(is_cancelled)
 }
 
 /// Quantizes a complete premultiplied linear buffer into straight row-major sRGBA bytes.
@@ -3894,24 +3991,88 @@ fn pixels_from_linear(
     }
     let mut pixels = allocate_raster_bytes(width, height)?;
     pixels
-        .par_chunks_mut(4)
-        .zip(linear_pixels.par_iter())
-        .try_for_each(|(output, pixel)| {
+        .par_chunks_mut(RASTER_PIXEL_CHUNK * 4)
+        .zip(linear_pixels.par_chunks(RASTER_PIXEL_CHUNK))
+        .try_for_each(|(outputs, chunk)| {
             check_parallel_raster_cancellation(is_cancelled)?;
-            let alpha = pixel.alpha.clamp(0.0, 1.0);
-            let (red, green, blue) = if alpha == 0.0 {
-                (0.0, 0.0, 0.0)
-            } else {
-                (pixel.red / alpha, pixel.green / alpha, pixel.blue / alpha)
-            };
-            output.copy_from_slice(&[
-                quantize_srgb(red),
-                quantize_srgb(green),
-                quantize_srgb(blue),
-                quantize_linear(alpha),
-            ]);
+            for (output, pixel) in outputs.chunks_exact_mut(4).zip(chunk) {
+                output.copy_from_slice(&quantized_plate_pixel(*pixel));
+            }
             Ok(())
         })?;
+    check_parallel_raster_cancellation(is_cancelled)?;
+    RasterSurface::new(width, height, pixels)
+}
+
+/// Converts one premultiplied pixel with the unchanged straight-alpha and sRGB equations.
+/// Exact zero alpha and equal components share only provably identical quantization results.
+fn quantized_plate_pixel(pixel: PremultipliedLinearPixel) -> [u8; 4] {
+    let alpha = pixel.alpha.clamp(0.0, 1.0);
+    if alpha == 0.0 {
+        return [0; 4];
+    }
+    let red = pixel.red / alpha;
+    let green = pixel.green / alpha;
+    let blue = pixel.blue / alpha;
+    let r = quantize_srgb(red);
+    let g = if green == red {
+        r
+    } else {
+        quantize_srgb(green)
+    };
+    let b = if blue == red {
+        r
+    } else if blue == green {
+        g
+    } else {
+        quantize_srgb(blue)
+    };
+    [r, g, b, quantize_linear(alpha)]
+}
+
+/// Fuses only the final preview pixel passes, preserving their original f64 arithmetic order.
+/// CMYK completion precedes backing, then straight-alpha quantization, independently per pixel.
+/// The ordinary three-pass consumer remains available for exact parity characterization.
+/// # Errors
+/// Returns allocation, dimension, cancellation or final surface validation diagnostics.
+fn finish_preview_pixels(
+    width: u32,
+    height: u32,
+    model: Option<HalftoneChannelModel>,
+    background: RasterBackground,
+    linear_pixels: Vec<PremultipliedLinearPixel>,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<RasterSurface, RenderError> {
+    if linear_pixels.len() != raster_pixel_count(width, height)? {
+        return Err(RenderError::new(
+            "raster.composition",
+            "linear pixel count does not match raster dimensions",
+        ));
+    }
+    let mut pixels = allocate_raster_bytes(width, height)?;
+    let backing = background_pixel(background);
+    pixels
+        .par_chunks_mut(RASTER_PIXEL_CHUNK * 4)
+        .zip(linear_pixels.par_chunks(RASTER_PIXEL_CHUNK))
+        .try_for_each(|(outputs, chunk)| {
+            check_parallel_raster_cancellation(is_cancelled)?;
+            for (output, original) in outputs.chunks_exact_mut(4).zip(chunk) {
+                let mut pixel = *original;
+                if model == Some(HalftoneChannelModel::Cmyk) {
+                    finish_cmyk_pixel(&mut pixel);
+                }
+                if background != RasterBackground::Transparent {
+                    let remaining = 1.0 - pixel.alpha;
+                    pixel.red += backing.red * remaining;
+                    pixel.green += backing.green * remaining;
+                    pixel.blue += backing.blue * remaining;
+                    pixel.alpha = 1.0;
+                }
+                output.copy_from_slice(&quantized_plate_pixel(pixel));
+            }
+            Ok(())
+        })?;
+    check_parallel_raster_cancellation(is_cancelled)?;
     RasterSurface::new(width, height, pixels)
 }
 
@@ -5427,8 +5588,15 @@ pub fn srgb_to_linear(value: f64) -> f64 {
     creatiator::color::srgb_to_linear(value.clamp(0.0, 1.0))
 }
 
+/// Quantizes exact endpoints without a transfer call; other values use the shared f64 transfer.
 fn quantize_srgb(value: f64) -> u8 {
-    (linear_to_srgb(value) * 255.0).round() as u8
+    if value <= 0.0 {
+        0
+    } else if value >= 1.0 {
+        255
+    } else {
+        (linear_to_srgb(value) * 255.0).round() as u8
+    }
 }
 fn quantize_linear(value: f64) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8

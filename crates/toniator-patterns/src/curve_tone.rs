@@ -368,55 +368,48 @@ pub(super) fn prepare_tone_group_profiles_with_continuation_cancellable(
         let mut samples = Vec::new();
         for (index, segment) in path.segments().iter().enumerate() {
             tone_cancelled(cancelled)?;
-            let left = reconstructed_sample(
-                segment,
-                index,
-                0.0,
-                metric,
-                domain,
-                &knots,
-                &exact_anchors,
-                basis,
-                cancelled,
-            )?;
+            let sample_at = |parameter| {
+                reconstructed_sample(
+                    segment,
+                    index,
+                    parameter,
+                    metric,
+                    domain,
+                    &knots,
+                    &exact_anchors,
+                    basis,
+                    cancelled,
+                )
+            };
+            let mut left = sample_at(0.0)?;
             append_stroke_sample(&mut samples, &mut total, maximum_samples, left, cancelled)?;
-            let mut previous = 0.0;
             while next_knot < knot_locations.len()
                 && knot_locations[next_knot].segment_index() == index
             {
                 let t = knot_locations[next_knot].parameter();
                 next_knot += 1;
-                if t > previous && t < 1.0 {
+                if t > left.location.parameter() && t < 1.0 {
+                    let right = sample_at(t)?;
                     refine_tone_interval(
                         segment,
-                        index,
-                        previous,
-                        t,
+                        left,
+                        right,
                         0,
-                        metric,
-                        domain,
-                        &knots,
-                        &exact_anchors,
-                        basis,
+                        &sample_at,
                         &mut samples,
                         &mut total,
                         maximum_samples,
                         cancelled,
                     )?;
-                    previous = t;
+                    left = right;
                 }
             }
             refine_tone_interval(
                 segment,
-                index,
-                previous,
-                1.0,
+                left,
+                sample_at(1.0)?,
                 0,
-                metric,
-                domain,
-                &knots,
-                &exact_anchors,
-                basis,
+                &sample_at,
                 &mut samples,
                 &mut total,
                 maximum_samples,
@@ -492,61 +485,27 @@ fn reconstructed_sample(
     })
 }
 
-/// Refines only analytic shape and reconstructed width; source sampling is impossible here.
+/// Refines analytic shape and reconstructed width in parameter order. Adjacent intervals reuse
+/// their resolved endpoints and split children share the same midpoint. No source reads occur.
 /// # Errors
 /// Returns cancellation, fixed depth/accuracy, numeric or caller profile policy diagnostics.
 #[allow(clippy::too_many_arguments)]
 fn refine_tone_interval(
     segment: &CurveSegment,
-    index: usize,
-    a: f64,
-    b: f64,
+    left: StrokeProfileSample,
+    right: StrokeProfileSample,
     depth: u8,
-    metric: &PathArcLength,
-    domain: TonePathDomain,
-    knots: &[ToneKnot],
-    exact_anchors: &[(PathLocation, f64)],
-    basis: f64,
+    sample_at: &impl Fn(f64) -> Result<StrokeProfileSample, PatternPipelineError>,
     samples: &mut Vec<StrokeProfileSample>,
     total: &mut usize,
     maximum: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), PatternPipelineError> {
     tone_cancelled(cancelled)?;
-    let left = reconstructed_sample(
-        segment,
-        index,
-        a,
-        metric,
-        domain,
-        knots,
-        exact_anchors,
-        basis,
-        cancelled,
-    )?;
-    let right = reconstructed_sample(
-        segment,
-        index,
-        b,
-        metric,
-        domain,
-        knots,
-        exact_anchors,
-        basis,
-        cancelled,
-    )?;
+    let a = left.location.parameter();
+    let b = right.location.parameter();
     let mid = (a + b) * 0.5;
-    let middle = reconstructed_sample(
-        segment,
-        index,
-        mid,
-        metric,
-        domain,
-        knots,
-        exact_anchors,
-        basis,
-        cancelled,
-    )?;
+    let middle = sample_at(mid)?;
     let center_error = (middle.center.x - (left.center.x + right.center.x) * 0.5)
         .hypot(middle.center.y - (left.center.y + right.center.y) * 0.5)
         .max(cubic_subcurve_flatness(segment, a, b));
@@ -562,15 +521,10 @@ fn refine_tone_interval(
         }
         refine_tone_interval(
             segment,
-            index,
-            a,
-            mid,
+            left,
+            middle,
             depth + 1,
-            metric,
-            domain,
-            knots,
-            exact_anchors,
-            basis,
+            sample_at,
             samples,
             total,
             maximum,
@@ -578,15 +532,10 @@ fn refine_tone_interval(
         )?;
         refine_tone_interval(
             segment,
-            index,
-            mid,
-            b,
+            middle,
+            right,
             depth + 1,
-            metric,
-            domain,
-            knots,
-            exact_anchors,
-            basis,
+            sample_at,
             samples,
             total,
             maximum,

@@ -13,7 +13,7 @@ container **2** and Document Preset envelope **3** remain unchanged. The publish
 intermediate development schemas are also superseded. Ordinary projects are
 current-only: older projects, including the published gallery projects, are
 rejected. Keep 0.4.5 to reproduce those examples, or open their source artwork
-in 0.4.6 and create a new project; there is no general project migration.
+in 0.5.0 and create a new project. There is no general project migration.
 Current schema 19 projects saved by the unpublished app remain valid even if its
 software version label was 0.4.5. Compatibility follows project schema, not that
 label. Historical example files have not been regenerated.
@@ -538,6 +538,6 @@ view changes reuse retained pixels where available.
 **Details** contains the diagnostic. The canvas has no status hover hint;
 independent Save/operation errors remain.
 
-[Known issues](../ISSUES.md), [release notes](releases/v0.4.6.md), and
+[Known issues](../ISSUES.md), [release notes](releases/v0.5.0.md), and
 [performance evidence](PERFORMANCE.md) record current limits. Use
 **Main Menu → Help → About Toniator** to reach documentation or report a problem.

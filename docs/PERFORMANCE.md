@@ -9,6 +9,36 @@ verification are complete. These measurements establish specific workload
 improvements, not universal speedups or user acceptance. The later recovery and
 capacity work below is user-accepted for the 0.4.5 release preparation.
 
+## 2026-12-10 development measurements for Accurate CPU preview
+
+Accurate preview now retains up to 128 MiB of completed channel pixels for
+the current viewport. Opacity edits can recombine those channels immediately.
+Changing one channel's geometry can reuse the others.
+
+On a Ryzen 9 5900X with four Rayon workers and CPU geometry, all 20 bundled
+Patterns and seven additional dispersion variants ran on both sample artworks.
+Each of the 54 comparable workloads had three alternating paired trials.
+Native-resolution timing starts after source opening and ends when the engine
+accepts the preview pixels.
+
+| Median of workload medians | Before | Current |
+| --- | ---: | ---: |
+| Cold preview | 244.1 ms | 174.6 ms |
+| Same-viewport channel opacity edit | 139.0 ms | 18.3 ms |
+| Same-viewport channel rotation edit | 193.6 ms | 66.8 ms |
+
+Every comparable workload improved in all three phases, with matching RGBA and
+scene identities. The raster Three-Guide Maze comparison used density 23.
+At density 24 the previous build failed to render this artwork. It now completes.
+
+In a private GTK/Sway desktop session, a dense raster Poisson opacity edit
+reached the screen in 0.191 s, down from 13.736 s, with identical canvas pixels.
+Its first frame still took about 20 s (20.620 s before and 20.787 s after).
+
+The local validation directory `target/validation/preview-latency-20261210/`
+holds the paired results in `family-results.csv` and the desktop timings in
+`verified/ui-summary.txt`. These files are excluded from the source archive.
+
 ## 2026-11-18 development exact Pattern construction
 
 The current development app enables exact Vulkan geometry assistance independently

@@ -2541,9 +2541,9 @@ fn component_value(pixel: SourcePixel, component: SourceComponent) -> f64 {
 /// with alpha; [`mapped_response`] performs that operation exactly once after mapping.
 pub fn mapping_component_value(pixel: SourcePixel, component: SourceMappingComponent) -> f64 {
     match component {
-        SourceMappingComponent::Red => return srgb_to_linear(pixel.red.clamp(0.0, 1.0)),
-        SourceMappingComponent::Green => return srgb_to_linear(pixel.green.clamp(0.0, 1.0)),
-        SourceMappingComponent::Blue => return srgb_to_linear(pixel.blue.clamp(0.0, 1.0)),
+        SourceMappingComponent::Red => return decoded_channel_linear(pixel.red),
+        SourceMappingComponent::Green => return decoded_channel_linear(pixel.green),
+        SourceMappingComponent::Blue => return decoded_channel_linear(pixel.blue),
         SourceMappingComponent::Alpha => return pixel.alpha.clamp(0.0, 1.0),
         _ => {}
     }
@@ -2655,11 +2655,31 @@ fn validate_mapping(mapping: SourceMapping) -> Result<(), SamplingError> {
         .map_err(|error| SamplingError::new(error.path(), error.message()))
 }
 
+/// Converts a decoded scalar to clamped linear light. The lookup stores the shared transfer's
+/// exact result for each normalized byte. All other bit patterns use the same scalar transfer.
+fn decoded_channel_linear(value: f64) -> f64 {
+    static BYTE_TRANSFER: std::sync::LazyLock<[(f64, f64); 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|index| {
+            let encoded = index as f64 / 255.0;
+            (encoded, srgb_to_linear(encoded))
+        })
+    });
+    let encoded = value.clamp(0.0, 1.0);
+    let index = (encoded * 255.0 + 0.5) as u8;
+    let (key, linear) = BYTE_TRANSFER[usize::from(index)];
+    if encoded.to_bits() == key.to_bits() {
+        linear
+    } else {
+        srgb_to_linear(encoded)
+    }
+}
+
+/// Converts the three independent straight source components before alpha association.
 fn linear_rgb(pixel: SourcePixel) -> (f64, f64, f64) {
     (
-        srgb_to_linear(pixel.red.clamp(0.0, 1.0)),
-        srgb_to_linear(pixel.green.clamp(0.0, 1.0)),
-        srgb_to_linear(pixel.blue.clamp(0.0, 1.0)),
+        decoded_channel_linear(pixel.red),
+        decoded_channel_linear(pixel.green),
+        decoded_channel_linear(pixel.blue),
     )
 }
 
@@ -2729,6 +2749,28 @@ impl Error for SamplingError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Checks the exact transfer for every normalized byte, adjacent floating inputs, and extended values.
+    /// # Panics
+    /// Panics if byte reuse rounds a high-precision component or changes clamp or signed-zero behavior.
+    #[test]
+    fn decoded_channel_transfer_preserves_byte_and_high_precision_inputs() {
+        let check = |input: f64| {
+            assert_eq!(
+                decoded_channel_linear(input).to_bits(),
+                srgb_to_linear(input.clamp(0.0, 1.0)).to_bits(),
+            );
+        };
+        for byte in 0..=255 {
+            let encoded = f64::from(byte) / 255.0;
+            check(encoded);
+            check(encoded.next_down());
+            check(encoded.next_up());
+        }
+        for input in [-1.0, -0.0, 0.04045, 1.5, f64::INFINITY] {
+            check(input);
+        }
+    }
 
     /// Proves an existing queried generic family remains selected without applying fallback policy.
     ///

@@ -24,31 +24,33 @@ Click any image to inspect its full size.
 
 ## Get the app
 
-Download the **0.4.9 Linux prerelease** from
-[GitHub Releases](https://github.com/ricperry/Toniator/releases/tag/v0.4.9).
+Download the **0.5.0 Linux prerelease** from
+[GitHub Releases](https://github.com/ricperry/Toniator/releases/tag/v0.5.0).
 Choose an AppImage or Flatpak:
 
 ```bash
 # AppImage
-chmod +x Toniator-0.4.9-x86_64.AppImage
-./Toniator-0.4.9-x86_64.AppImage
+chmod +x Toniator-0.5.0-x86_64.AppImage
+./Toniator-0.5.0-x86_64.AppImage
 
 # Or Flatpak
-flatpak install --user ./Toniator-0.4.9-x86_64.flatpak
+flatpak install --user ./Toniator-0.5.0-x86_64.flatpak
 flatpak run io.github.ricperry.Toniator
 ```
 
 [Installation, upgrades, and Windows](docs/INSTALLING.md) ·
-[Build from source](docs/BUILDING.md) · [Release notes](docs/releases/v0.4.9.md)
+[Build from source](docs/BUILDING.md) · [Release notes](docs/releases/v0.5.0.md)
 
-Version 0.4.9 adds CMYK Black generation controls, preserves process plates in
-supported SVG artwork, and applies channel Opacity once to the completed plate.
-It also improves Clustered connections variation and raster precision. Accurate
-CPU preview remains the default; optional Fast preview remains approximate and
-falls back to CPU when needed. Exports retain CPU rendering. The project format
-remains schema 19, shared with 0.4.6 through 0.4.8. The gallery and editor
-screenshots below retain their **0.4.5** provenance; keep that release for their
-older projects or open their source artwork in 0.4.9 to create a current project.
+Version 0.5.0 speeds up **Accurate** CPU preview by reusing completed channels
+when you change opacity or rotate a single channel. Dense Poisson artwork can
+still take tens of seconds to render the first time. Accurate remains the
+default. Optional Fast preview remains approximate and falls back to CPU when
+needed. Exports retain CPU rendering.
+
+The project format remains schema 19, shared with 0.4.6 through 0.4.9.
+The gallery and editor screenshots below come from **0.4.5**. Keep that release
+for their older projects or open their source artwork in 0.5.0 to create a
+current project.
 See [format and Preset details](docs/USING_TONIATOR.md#046-project-and-preset-formats).
 
 <a id="make-your-first-artwork"></a>

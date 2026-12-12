@@ -25,6 +25,18 @@ type AreaShape = Vec<AreaContour>;
 type AreaShapes = Vec<AreaShape>;
 const AREA_BOOLEAN_SCALE: f64 = 1.0e12;
 const MIN_CIRCLE_SIDES: usize = 40;
+/// Unit vertices reused by circles that satisfy the sagitta bound at the minimum side count.
+/// Larger tessellations use the same angular expression at their own resolved side count.
+static UNIT_CIRCLE: std::sync::LazyLock<[[f64; 2]; MIN_CIRCLE_SIDES]> =
+    std::sync::LazyLock::new(|| {
+        std::array::from_fn(|index| circle_direction(index, MIN_CIRCLE_SIDES))
+    });
+
+/// Computes one unit vertex in increasing angular order for a positive resolved tessellation.
+fn circle_direction(index: usize, sides: usize) -> [f64; 2] {
+    let theta = std::f64::consts::TAU * index as f64 / sides as f64;
+    [theta.cos(), theta.sin()]
+}
 // Less than one millionth of one output pixel across an entire layer.
 const MAX_OMITTED_PIXEL_AREA: f64 = 1.0e-6;
 const AREA_GRID_DISPLACEMENT: f64 = 2.0 / AREA_BOOLEAN_SCALE;
@@ -550,6 +562,8 @@ fn area_flatten_cubic(
 /// Only numeric flattening failure recovers the whole original cubic as its chord and records
 /// its outward padded hull area as incurred pre-grid winding error. Existing grid and split
 /// checks remain separate authorities; this local bound is not a universal post-grid bound.
+/// A collapsed pair of exactly reversed original cubics has pointwise zero winding and no debt;
+/// the proof occurs only after ordinary flattening, coordinate and resource checks have finished.
 ///
 /// # Errors
 /// Returns cancellation, flattening, edge-budget, coordinate, allocation, or
@@ -614,6 +628,14 @@ fn area_contour(
         points.pop();
     }
     if points.len() < 3 {
+        if let [CurveSegment::CubicBezier(a), CurveSegment::CubicBezier(b)] = segments
+            && a.start() == b.end()
+            && a.control_1() == b.control_2()
+            && a.control_2() == b.control_1()
+            && a.end() == b.start()
+        {
+            return Ok((None, 0.0));
+        }
         if segments
             .iter()
             .any(|segment| matches!(segment, CurveSegment::CubicBezier(_)))
@@ -683,12 +705,12 @@ fn area_circle(
     contour
         .try_reserve_exact(sides)
         .map_err(|_| area_error("raster.allocation", "circle contour allocation failed"))?;
+    let directions = (sides == MIN_CIRCLE_SIDES).then(|| &*UNIT_CIRCLE);
     for index in 0..sides {
-        work.check()?;
-        let theta = std::f64::consts::TAU * index as f64 / sides as f64;
+        let [x, y] = directions.map_or_else(|| circle_direction(index, sides), |unit| unit[index]);
         area_push_point(
             &mut contour,
-            Point2::new(mapped.x + rx * theta.cos(), mapped.y + ry * theta.sin()),
+            Point2::new(mapped.x + rx * x, mapped.y + ry * y),
             work,
         )?;
     }
@@ -2162,8 +2184,8 @@ fn paint_opaque_run(
 /// # Errors
 /// Returns area-integration allocation, numeric, resource or cancellation diagnostics; partial
 /// private pixels are discarded by the caller's existing single complete-stroke retry boundary.
-fn paint_prepared_opaque_run(
-    pixels: &mut Vec<PremultipliedLinearPixel>,
+fn paint_prepared_opaque_run<P: RasterPixelSink>(
+    pixels: &mut P,
     unioned: &AreaShapes,
     units: usize,
     layer: &RenderLayer,
@@ -2736,6 +2758,94 @@ pub(super) fn rasterize_area_layer(
     })
 }
 
+/// Stores only the final opaque union's once-emitted geometric coverage, before channel opacity.
+/// Other geometry walkers never receive this sink; overlapping input marks have already been unioned.
+struct OpaqueCoveragePixels(Vec<f64>);
+
+impl RasterPixelSink for OpaqueCoveragePixels {
+    const IS_OCCUPANCY: bool = false;
+
+    /// Records one final union coverage; the shared opaque union walker emits closed shapes only.
+    /// # Panics
+    /// Panics only if the checked target walker supplies an index outside its pixel extent.
+    fn paint_ellipse(&mut self, index: usize, coverage: f64, _color: &ColorValue, _opacity: f64) {
+        self.0[index] = coverage;
+    }
+
+    /// Records the same scalar consumed by the original RGBA shape source-over operation.
+    /// # Panics
+    /// Panics only if the checked target walker supplies an index outside its pixel extent.
+    fn paint_shape(&mut self, index: usize, coverage: f64, _color: &ColorValue, _opacity: f64) {
+        self.0[index] = coverage;
+    }
+}
+
+/// Uses the existing complete-stroke retry and whole-opaque union to retain exact pre-opacity area.
+/// The caller has checked opaque eligibility; a declined layer returns `None` without geometry work.
+/// # Errors
+/// Returns the same allocation, precision, cumulative work and cancellation diagnostics as RGBA.
+pub(super) fn rasterize_area_coverage_layer(
+    layer: &RenderLayer,
+    width: u32,
+    height: u32,
+    transform: CanonicalRasterTransform,
+    clip: Option<[f64; 4]>,
+    work: &mut RasterWork<'_>,
+) -> Result<Option<Vec<f64>>, RenderError> {
+    if work.antialiasing != RasterAntialiasing::On {
+        return Ok(None);
+    }
+    with_complete_stroke_retry(layer, work, |layer, work, omissions| {
+        let Some(outputs) = whole_opaque_layer_outputs(layer, work)? else {
+            return Ok(None);
+        };
+        rasterize_whole_opaque_run(
+            layer,
+            &outputs,
+            width,
+            height,
+            transform,
+            clip,
+            work,
+            omissions,
+            || {
+                let count = raster_pixel_count(width, height)?;
+                let mut coverage = reserve_raster_buffer(count)?;
+                coverage.resize(count, 0.0);
+                Ok(OpaqueCoveragePixels(coverage))
+            },
+        )
+        .map(|pixels| Some(pixels.0))
+    })
+}
+
+/// Shares opaque geometry preparation, final area integration, ledgers and progress across storage.
+/// Allocation occurs at the same post-preparation boundary for full RGBA and exact scalar coverage.
+/// # Errors
+/// Returns the original checked union, allocation, area-integration and cancellation diagnostics.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "opaque geometry authority and output allocation remain explicit"
+)]
+fn rasterize_whole_opaque_run<P: RasterPixelSink>(
+    layer: &RenderLayer,
+    outputs: &[&RenderOutputLayer],
+    width: u32,
+    height: u32,
+    transform: CanonicalRasterTransform,
+    clip: Option<[f64; 4]>,
+    work: &mut RasterWork<'_>,
+    omissions: &mut AreaOmissionBudget,
+    allocate: impl FnOnce() -> Result<P, RenderError>,
+) -> Result<P, RenderError> {
+    let (unioned, units) =
+        prepare_opaque_run(outputs, width, height, transform, clip, work, omissions)?;
+    work.check()?;
+    let mut pixels = allocate()?;
+    paint_prepared_opaque_run(&mut pixels, &unioned, units, layer, width, height, work)?;
+    Ok(pixels)
+}
+
 /// Prepares one visible layer with opaque unions, uniform-ink depth fields and ordered sampled paint.
 ///
 /// The complete target determines circle tessellation and all Boolean adapters. Each layer retains
@@ -2843,15 +2953,23 @@ fn rasterize_area_layer_once(
     omissions: &mut AreaOmissionBudget,
 ) -> Result<Vec<PremultipliedLinearPixel>, RenderError> {
     if let Some(outputs) = whole_opaque_layer_outputs(layer, work)? {
-        let (unioned, units) =
-            prepare_opaque_run(&outputs, width, height, transform, clip, work, omissions)?;
-        work.check()?;
-        let mut pixels = allocate_linear_pixels(
+        let mut pixels = rasterize_whole_opaque_run(
+            layer,
+            &outputs,
             width,
             height,
-            background_pixel(RasterBackground::Transparent),
+            transform,
+            clip,
+            work,
+            omissions,
+            || {
+                allocate_linear_pixels(
+                    width,
+                    height,
+                    background_pixel(RasterBackground::Transparent),
+                )
+            },
         )?;
-        paint_prepared_opaque_run(&mut pixels, &unioned, units, layer, width, height, work)?;
         apply_plate_opacity(&mut pixels, layer.opacity, work)?;
         return Ok(pixels);
     }
@@ -2891,14 +3009,8 @@ fn whole_opaque_layer_outputs<'a>(
     layer: &'a RenderLayer,
     work: &RasterWork<'_>,
 ) -> Result<Option<Vec<&'a RenderOutputLayer>>, RenderError> {
-    if !layer.visible || layer.color.alpha != 1.0 {
+    if !opaque_area_layer_eligible(layer, work)? {
         return Ok(None);
-    }
-    for output in &layer.outputs {
-        work.check()?;
-        if output.primitive_paints().is_some() {
-            return Ok(None);
-        }
     }
     let mut outputs = Vec::new();
     outputs
@@ -2909,6 +3021,26 @@ fn whole_opaque_layer_outputs<'a>(
         outputs.push(output);
     }
     Ok(Some(outputs))
+}
+
+/// Owns the unchanged whole-union admission for both scalar and full RGBA area storage.
+/// Channel opacity is independent; sampled or fractional paint and hidden layers decline.
+/// # Errors
+/// Returns cancellation while checking the original ordered outputs.
+pub(super) fn opaque_area_layer_eligible(
+    layer: &RenderLayer,
+    work: &RasterWork<'_>,
+) -> Result<bool, RenderError> {
+    if !layer.visible || layer.color.alpha != 1.0 {
+        return Ok(false);
+    }
+    for output in &layer.outputs {
+        work.check()?;
+        if output.primitive_paints().is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Rasterizes one layer with floating geometric AA, keeping ineligible paint in canonical order.
@@ -3033,6 +3165,111 @@ fn normalize_and_union(
 #[cfg(test)]
 #[path = "area_raster_lifetime_tests.rs"]
 mod lifetime_tests;
+
+#[cfg(test)]
+mod compact_coverage_tests {
+    use super::*;
+
+    /// Reuses the real bridged-hole witness and disjoint touching rectangle partitions.
+    /// Scalar and original RGBA sinks must preserve raw premultiplied bits, holes and shared edges;
+    /// explicit small final-union cells additionally exercise the existing partitioned graph path.
+    /// # Panics
+    /// Panics if a hole fills, shared edges lose/double area, or compact decoding changes any f64 bit.
+    #[test]
+    fn compact_coverage_holes_and_touching_partition_edges_match_rgba() {
+        let layer = allocation_lifetime_tests::layer();
+        let mut ordinary_work = RasterWork::new(
+            RasterizationLimits::default(),
+            RasterAntialiasing::On,
+            &|| false,
+        );
+        let rgba = rasterize_area_layer(
+            &layer,
+            19,
+            13,
+            CanonicalRasterTransform::native(),
+            Some([0.0, 0.0, 19.0, 13.0]),
+            &mut ordinary_work,
+        )
+        .unwrap();
+        let mut compact_work = RasterWork::new(
+            RasterizationLimits::default(),
+            RasterAntialiasing::On,
+            &|| false,
+        );
+        let coverage = rasterize_area_coverage_layer(
+            &layer,
+            19,
+            13,
+            CanonicalRasterTransform::native(),
+            Some([0.0, 0.0, 19.0, 13.0]),
+            &mut compact_work,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            coverage[3 * 19 + 3],
+            0.0,
+            "bridged contour retains a real interior hole"
+        );
+        assert_eq!(compact_work.remaining_edges, ordinary_work.remaining_edges);
+        assert_eq!(
+            compact_work.remaining_boolean_operations,
+            ordinary_work.remaining_boolean_operations
+        );
+        let bits = |pixel: PremultipliedLinearPixel| {
+            [
+                pixel.red.to_bits(),
+                pixel.green.to_bits(),
+                pixel.blue.to_bits(),
+                pixel.alpha.to_bits(),
+            ]
+        };
+        for (expected, coverage) in rgba.iter().zip(&coverage) {
+            assert_eq!(
+                bits(opaque_coverage_pixel(*coverage, &layer.color)),
+                bits(*expected)
+            );
+        }
+        let rectangle = |left, top, right, bottom| RawAreaPrimitive {
+            shape: vec![vec![
+                [left, top],
+                [right, top],
+                [right, bottom],
+                [left, bottom],
+            ]],
+            fill_rule: FillRule::NonZero,
+            omitted_area_bound: 0.0,
+            incurred_area_error_bound: 0.0,
+        };
+        let mut work = RasterWork::new(
+            RasterizationLimits::default(),
+            RasterAntialiasing::On,
+            &|| false,
+        );
+        let shapes = normalize_owned_and_union_with_partition(
+            vec![rectangle(0.0, 0.0, 4.0, 8.0), rectangle(4.0, 0.0, 8.0, 8.0)],
+            Some([0.0, 0.0, 8.0, 8.0]),
+            &mut work,
+            &mut AreaOmissionBudget::default(),
+            Some([0.0, 0.0, 8.0, 8.0]),
+            Some(4.0),
+        )
+        .unwrap();
+        let mut rgba =
+            allocate_linear_pixels(8, 8, background_pixel(RasterBackground::Transparent)).unwrap();
+        paint_prepared_opaque_run(&mut rgba, &shapes, 2, &layer, 8, 8, &mut work).unwrap();
+        let mut compact = OpaqueCoveragePixels(vec![0.0; 64]);
+        paint_prepared_opaque_run(&mut compact, &shapes, 2, &layer, 8, 8, &mut work).unwrap();
+        for (expected, coverage) in rgba.iter().zip(&compact.0) {
+            assert_eq!(*coverage, 1.0);
+            assert_eq!(
+                bits(opaque_coverage_pixel(*coverage, &layer.color)),
+                bits(*expected)
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 mod allocation_lifetime_tests {
@@ -4396,6 +4633,86 @@ mod tests {
         assert!(
             shape.is_some() && debt > 0.0,
             "captured1800Fit failure incurs positive whole-cubic debt"
+        );
+    }
+
+    /// Certifies only the captured Maze cubic and its exact reverse as zero winding after flattening.
+    /// A one-ULP control change remains fail-closed, and ordinary edge/cancellation gates still apply.
+    /// # Panics
+    /// Panics if the captured diagonal cancellation incurs debt or a nearby positive cap is accepted.
+    #[test]
+    fn exact_reversed_collapsed_cubics_are_zero_winding() {
+        let points = [
+            Point2::new(341.33333333333337, 265.66388514575965),
+            Point2::new(355.5555555555556, 273.8750889742343),
+            Point2::new(369.77777777777777, 282.086292802709),
+            Point2::new(384.0, 290.29749663118366),
+        ];
+        let segment = |p: [Point2; 4]| {
+            CurveSegment::CubicBezier(CubicBezierSegment::new(p[0], p[1], p[2], p[3]).unwrap())
+        };
+        let original = segment(points);
+        let mut reverse = [points[3], points[2], points[1], points[0]];
+        let mut work = RasterWork::new(
+            RasterizationLimits::default(),
+            RasterAntialiasing::On,
+            &|| false,
+        );
+        let before = work.remaining_edges;
+        assert_eq!(
+            area_contour(
+                &[original.clone(), segment(reverse)],
+                CanonicalRasterTransform::native(),
+                &mut work
+            )
+            .unwrap(),
+            (None, 0.0)
+        );
+        assert!(work.remaining_edges < before);
+        reverse[1].y = reverse[1].y.next_up();
+        let mut work = RasterWork::new(
+            RasterizationLimits::default(),
+            RasterAntialiasing::On,
+            &|| false,
+        );
+        assert_eq!(
+            area_contour(
+                &[original.clone(), segment(reverse)],
+                CanonicalRasterTransform::native(),
+                &mut work
+            )
+            .unwrap_err()
+            .path(),
+            "raster.area.precision"
+        );
+        let mut work = RasterWork::new(
+            RasterizationLimits::new(1).unwrap(),
+            RasterAntialiasing::On,
+            &|| false,
+        );
+        assert_eq!(
+            area_contour(
+                &[
+                    original.clone(),
+                    segment([points[3], points[2], points[1], points[0]])
+                ],
+                CanonicalRasterTransform::native(),
+                &mut work
+            )
+            .unwrap_err()
+            .path(),
+            "raster.limits.flattened_edges"
+        );
+        let mut work = RasterWork::new(
+            RasterizationLimits::default(),
+            RasterAntialiasing::On,
+            &|| true,
+        );
+        assert_eq!(
+            area_contour(&[original], CanonicalRasterTransform::native(), &mut work)
+                .unwrap_err()
+                .path(),
+            "evaluation.cancelled"
         );
     }
 
